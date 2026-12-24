@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const target = join(here, '..', 'target');
-const version = '0.2.0';
+const version = '0.2.1';
 const platforms = [
   ['darwin-arm64', 'aarch64-apple-darwin', 'darwin', 'arm64', ''],
   ['darwin-x64', 'x86_64-apple-darwin', 'darwin', 'x64', ''],
