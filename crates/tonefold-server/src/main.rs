@@ -6,6 +6,7 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::json;
 use std::{path::Path, sync::Arc};
 use tonefold_music::{
     cache::Engine,
@@ -616,4 +617,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod pull_pack_tests {
+    use super::decode_hex32;
+
+    #[test]
+    fn decodes_64_hex_chars_to_32_bytes() {
+        let hex = "0707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707";
+        let sixty_four = "7".repeat(64);
+        let got = decode_hex32(&sixty_four).unwrap();
+        assert_eq!(got, [0x77; 32]);
+        assert!(decode_hex32(hex).is_err(), "128 hex chars is not 32 bytes");
+    }
+
+    #[test]
+    fn rejects_non_hex_characters() {
+        assert!(decode_hex32(&"zz".repeat(32)).is_err());
+    }
 }

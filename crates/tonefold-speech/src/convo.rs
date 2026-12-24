@@ -369,3 +369,127 @@ pub fn attribute(trace: &[TraceSpan], gap0: f64, gap1: f64) -> Option<(Vec<(Stag
     let explained: f64 = parts.iter().map(|p| p.1).sum();
     Some((parts, (gap1 - gap0 - explained).max(0.0)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::Front;
+    use crate::synth::*;
+    use crate::vad::Vad;
+    use tonefold_core::signals::{Prob, Word};
+
+    pub(crate) fn pipeline(planes: &[Vec<f32>], rate: u32) -> (Vec<Vec<Frame>>, Vec<Seg>) {
+        let mut all_frames = Vec::new();
+        let mut segs = Vec::new();
+        for (ch, p) in planes.iter().enumerate() {
+            let mut fr = Front::new(rate);
+            fr.push(p);
+            fr.finish_input();
+            let mut vad = Vad::new();
+            let mut frames = Vec::new();
+            let mut h = 0u64;
+            while let Some(f) = fr.next(f32::NEG_INFINITY) {
+                if let Some((a, b)) = vad.step(h, &f, false) {
+                    segs.push(Seg { ch, h0: a, h1: b });
+                }
+                frames.push(f);
+                h += 1;
+            }
+            if let Some((a, b)) = vad.flush() {
+                segs.push(Seg { ch, h0: a, h1: b });
+            }
+            all_frames.push(frames);
+        }
+        (all_frames, segs)
+    }
+
+    fn convo(says: &[Say], secs: f32, sig: &ExternalSignals) -> Convo {
+        let c = build_call(16000, secs, 2, says, Some(-65.0), 7);
+        let (frames, segs) = pipeline(&c.planes, 16000);
+        let fr: Vec<&[Frame]> = frames.iter().map(|v| v.as_slice()).collect();
+        let (cache, memo) = Default::default();
+        build(&segs, &Ctx { frames: &fr, signals: sig, now: u64::MAX, spurt_gap: SPURT_GAP_HOPS, overlap_gap: OVERLAP_GAP_HOPS, cache: &cache, memo: &memo })
+    }
+
+    fn say(ch: usize, t0: f32, dur: f32) -> Say {
+        Say { ch, t0, voice: if ch == 0 { Voice::low() } else { Voice::high() }, utt: Utt::speech(dur) }
+    }
+    fn bc(ch: usize, t0: f32) -> Say {
+        Say { ch, t0, voice: if ch == 0 { Voice::low() } else { Voice::high() }, utt: Utt::backchannel(0.4) }
+    }
+
+    #[test]
+    fn turns_gaps_and_dead_air() {
+        let says = [say(1, 1.0, 2.0), say(0, 4.7, 2.0), say(1, 7.3, 2.5), say(0, 13.0, 1.0)];
+        let c = convo(&says, 15.0, &ExternalSignals::default());
+        assert_eq!(c.turns.len(), 4, "{:?}", c.turns.iter().map(|t| (t.ch, t.t0(), t.t1())).collect::<Vec<_>>());
+        assert_eq!(c.turns.iter().map(|t| t.ch).collect::<Vec<_>>(), [1, 0, 1, 0]);
+        assert!(c.turns[0].gap_s.is_none());
+        let want = [1.7, 0.6, 3.2];
+        for (t, w) in c.turns[1..].iter().zip(want) {
+            assert!((t.gap_s.unwrap() - w).abs() < 0.12, "gap {:?} want {w}", t.gap_s);
+        }
+        assert_eq!(c.dead_air.len(), 1, "{:?}", c.dead_air);
+        assert!((c.dead_air[0].0 - 9.8).abs() < 0.1 && (c.dead_air[0].1 - 13.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn short_quiet_overlap_is_a_backchannel_and_a_long_one_is_an_interruption() {
+        let says = [say(1, 1.0, 8.0), say(0, 0.5, 0.4), say(0, 2.0, 1.4), bc(0, 3.0), say(0, 6.0, 2.5)];
+        let c = convo(&says, 12.0, &ExternalSignals::default());
+        let kinds: Vec<_> = c.overlaps.iter().map(|o| (o.class, (o.t0 * 10.0).round() / 10.0)).collect();
+        assert!(kinds.iter().any(|k| k.0 == OverlapClass::Interruption && (k.1 - 6.0).abs() < 0.2), "{kinds:?}");
+        assert!(c.overlaps.iter().filter(|o| o.class == OverlapClass::Interruption).all(|o| o.overlapper.dur() >= 1.0));
+    }
+
+    #[test]
+    fn backchannel_during_agent_speech_does_not_break_the_turn() {
+        let says = [say(1, 1.0, 7.0), bc(0, 4.0)];
+        let c = convo(&says, 10.0, &ExternalSignals::default());
+        assert_eq!(c.overlaps.len(), 1, "{:?}", c.overlaps.iter().map(|o| (o.class, o.t0)).collect::<Vec<_>>());
+        let o = &c.overlaps[0];
+        assert_eq!(o.class, OverlapClass::Backchannel, "{:?}", o.evidence);
+        assert_eq!(c.turns.len(), 1, "a backchannel is not a turn");
+        assert_eq!(c.turns[0].backchannels.len(), 1);
+        assert!(c.turns[0].overlaps.is_empty());
+    }
+
+    #[test]
+    fn words_and_vendor_probabilities_move_the_call() {
+        let says = [say(1, 1.0, 7.0), bc(0, 4.0)];
+        let words = ExternalSignals { words: vec![Word { text: "Haan.".into(), t0: 4.05, t1: 4.35, confidence: 0.9, channel: 0 }], ..Default::default() };
+        let o = &convo(&says, 10.0, &words).overlaps[0].clone();
+        assert!(o.class == OverlapClass::Backchannel && o.confidence == Confidence::High && *o.words == ["haan"], "{:?} {:?} {:?}", o.class, o.confidence, o.evidence);
+        let wait = ExternalSignals { words: vec![Word { text: "Wait".into(), t0: 4.05, t1: 4.4, confidence: 0.9, channel: 0 }], ..Default::default() };
+        let o = &convo(&says, 10.0, &wait).overlaps[0].clone();
+        assert_eq!(o.class, OverlapClass::Interruption, "{:?}", o.evidence);
+        let vend = ExternalSignals { interrupt_prob: vec![Prob { t: 4.1, p: 0.92 }], ..Default::default() };
+        let o = &convo(&says, 10.0, &vend).overlaps[0].clone();
+        assert_eq!(o.class, OverlapClass::Interruption, "{:?}", o.evidence);
+        let calm = ExternalSignals { interrupt_prob: vec![Prob { t: 4.1, p: 0.05 }], ..Default::default() };
+        assert_eq!(convo(&says, 10.0, &calm).overlaps[0].confidence, Confidence::High);
+    }
+
+    #[test]
+    fn simultaneous_start_is_neither() {
+        let says = [say(0, 2.0, 2.0), say(1, 2.05, 2.0)];
+        let c = convo(&says, 6.0, &ExternalSignals::default());
+        assert_eq!(c.overlaps.len(), 1);
+        assert_eq!(c.overlaps[0].class, OverlapClass::SimultaneousStart);
+    }
+
+    #[test]
+    fn latency_attribution_clips_to_the_gap() {
+        let tr = [
+            TraceSpan { stage: Stage::Stt, t0: 4.9, t1: 5.2, turn: None },
+            TraceSpan { stage: Stage::Llm, t0: 5.2, t1: 6.1, turn: None },
+            TraceSpan { stage: Stage::Tts, t0: 6.1, t1: 6.4, turn: None },
+            TraceSpan { stage: Stage::Llm, t0: 20.0, t1: 21.0, turn: None },
+        ];
+        let (parts, un) = attribute(&tr, 5.0, 6.5).unwrap();
+        let get = |s: Stage| parts.iter().find(|p| p.0 == s).map(|p| p.1).unwrap();
+        assert!((get(Stage::Stt) - 0.2).abs() < 1e-9 && (get(Stage::Llm) - 0.9).abs() < 1e-9 && (get(Stage::Tts) - 0.3).abs() < 1e-9);
+        assert!((un - 0.1).abs() < 1e-9);
+        assert!(attribute(&[], 0.0, 1.0).is_none() && attribute(&tr, 30.0, 31.0).is_none());
+    }
+}

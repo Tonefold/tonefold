@@ -106,3 +106,60 @@ pub fn bars_with_evidence(m: &LogMel, r: &Rhythm) -> (Grid, Evidence) {
     let downbeat_beats = if conf >= BAR_GATE { (p..beats_s.len()).step_by(mm).collect() } else { vec![] };
     (Grid { beats_s, downbeat_beats, beats_per_bar: mm, bar_conf: conf, source: "dsp" }, ev)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lcg(s: &mut u32) -> f64 {
+        *s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+        (*s >> 8) as f64 / (1u32 << 24) as f64 - 0.5
+    }
+
+    #[test]
+    fn accent_series_meter_and_phase() {
+        let mut s = 1;
+        for (mm, ph) in [(4usize, 1usize), (3, 2), (4, 3), (3, 0)] {
+            let g: Vec<f64> = (0..160).map(|i| if i % mm == ph { 1.5 } else { 0.0 } + lcg(&mut s)).collect();
+            let (m, p, conf, ev) = decide(&g);
+            assert_eq!((m, p), (mm, ph), "{ev:?}");
+            assert!(conf > 0.5, "conf {conf}");
+        }
+    }
+
+    #[test]
+    fn noise_is_gated() {
+        let mut s = 99;
+        let mut above = 0;
+        for _ in 0..100 {
+            let g: Vec<f64> = (0..160).map(|_| lcg(&mut s)).collect();
+            if decide(&g).2 >= BAR_GATE { above += 1; }
+        }
+        assert!(above <= 5, "{above}/100 noise tracks passed the gate");
+    }
+
+    #[test]
+    fn click_accent_audio() {
+        use crate::synth::*;
+        for (mm, lead) in [(4usize, 1usize), (3, 2), (4, 3), (3, 1)] {
+            let (spb, nb) = (0.5, 120usize);
+            let mut x = vec![0f32; (FS * (spb * nb as f64 + 1.0)) as usize];
+            let mut rng = Lcg(3);
+            for v in x.iter_mut() { *v = rng.next() * 0.002; }
+            for k in 0..nb {
+                let t = 0.5 + k as f64 * spb;
+                let down = (k + lead) % mm == 0;
+                add(&mut x, t, 'C', if down { 1.0 } else { 0.45 }, &mut rng);
+                if down { add(&mut x, t, 'K', 0.8, &mut rng); }
+            }
+            let (m, r) = pipeline(&x);
+            let (g, ev) = bars_with_evidence(&m, &r);
+            let true_down = |t: f64| (0..nb).filter(|k| (k + lead) % mm == 0).any(|k| (0.5 + k as f64 * spb - t).abs() < 0.07 + 0.04);
+            let hit = g.downbeat_beats.iter().filter(|&&i| true_down(g.beats_s[i])).count();
+            println!("M={mm} lead={lead}: got M={} conf {:.2} z {:?} downbeats {} on-true {hit}", g.beats_per_bar, g.bar_conf, ev.z, g.downbeat_beats.len());
+            assert_eq!(g.beats_per_bar, mm);
+            assert!(g.bar_conf >= BAR_GATE && !g.downbeat_beats.is_empty());
+            assert!(hit as f64 >= 0.9 * g.downbeat_beats.len() as f64, "phase wrong: {hit}/{}", g.downbeat_beats.len());
+        }
+    }
+}

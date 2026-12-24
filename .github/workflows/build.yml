@@ -15,4 +15,6 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
+      - run: cargo test --release
+      - run: cargo test -p tonefold-wasm
       - run: cargo build --release --target wasm32-unknown-unknown -p tonefold-wasm

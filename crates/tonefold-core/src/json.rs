@@ -282,3 +282,31 @@ impl Parser<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_stable_output() {
+        let src = r#"{"a":[1,2.5,-3e2,true,null],"b":{"c":"x\ny\"zé😀"},"d":[]}"#;
+        let v = Json::parse(src).unwrap();
+        let out = v.to_string();
+        assert_eq!(Json::parse(&out).unwrap(), v);
+        assert_eq!(out, v.to_string(), "writing is deterministic");
+        assert_eq!(v.get("a").unwrap().as_arr().unwrap()[2].as_f64(), Some(-300.0));
+        assert_eq!(v.get("b").unwrap().get("c").unwrap().as_str(), Some("x\ny\"zé😀"));
+    }
+
+    #[test]
+    fn numbers_and_errors() {
+        assert_eq!(Json::Num(3.0).to_string(), "3");
+        assert_eq!(Json::Num(0.25).to_string(), "0.25");
+        assert_eq!(Json::Num(f64::NAN).to_string(), "null");
+        assert!(Json::parse("{\"a\":}").is_err());
+        assert!(Json::parse("[1,2").is_err());
+        assert!(Json::parse("1 2").is_err());
+        assert!(Json::parse(&"[".repeat(200)).is_err(), "depth is bounded");
+        assert_eq!(Json::parse("\"0.5\"").unwrap().as_f64(), Some(0.5), "vendors send numbers as strings sometimes");
+    }
+}

@@ -81,3 +81,57 @@ pub fn evidence(a: &CallAnalysis, sig: &ExternalSignals) -> Vec<Outcome> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{stream::analyze_planes, synth::*, types::Config};
+    use tonefold_core::signals::{CallEnd, Word};
+
+    fn call(sig: ExternalSignals) -> CallAnalysis {
+        let says = [
+            Say { ch: 1, t0: 1.0, voice: Voice::high(), utt: Utt::speech(3.0) },
+            Say { ch: 0, t0: 4.6, voice: Voice::low(), utt: Utt::speech(2.0) },
+            Say { ch: 0, t0: 8.2, voice: Voice::low(), utt: Utt::speech(2.0) },
+            Say { ch: 1, t0: 11.5, voice: Voice::high(), utt: Utt::speech(9.0) },
+            Say { ch: 0, t0: 14.0, voice: Voice::low(), utt: Utt::speech(2.5) },
+        ];
+        let c = build_call(16000, 24.0, 2, &says, Some(-62.0), 4);
+        let mut cfg = Config::call(16000);
+        cfg.signals = sig.clone();
+        let mut a = analyze_planes(&c.planes, cfg);
+        a.outcomes = evidence(&a, &sig);
+        a
+    }
+
+    fn w(ch: usize, t: f64, text: &str) -> Word {
+        Word { text: text.into(), t0: t, t1: t + 0.3, confidence: 0.9, channel: ch }
+    }
+
+    #[test]
+    fn hangup_mid_agent_turn_and_after_interruptions() {
+        let sig = ExternalSignals { call_end: Some(CallEnd { t: 17.0, by: EndedBy::Caller }), ..Default::default() };
+        let a = call(sig);
+        let kinds: Vec<_> = a.outcomes.iter().map(|o| o.kind).collect();
+        assert!(kinds.contains(&"hangup_mid_agent_turn"), "{kinds:?} {:?}", a.turns.iter().map(|t| (t.role.name(), t.t0, t.t1)).collect::<Vec<_>>());
+        assert!(kinds.contains(&"hangup_after_interruptions"), "{kinds:?}");
+        let mid = a.outcomes.iter().find(|o| o.kind == "hangup_mid_agent_turn").unwrap();
+        assert!((mid.value.unwrap() - 5.5).abs() < 0.3, "{mid:?}");
+        let a = call(ExternalSignals { call_end: Some(CallEnd { t: 17.0, by: EndedBy::Agent }), ..Default::default() });
+        assert!(a.outcomes.is_empty(), "{:?}", a.outcomes);
+        assert!(call(ExternalSignals::default()).outcomes.is_empty());
+    }
+
+    #[test]
+    fn repeats_and_transfer_need_the_hosts_words() {
+        let words: Vec<Word> = ["send", "the", "statement", "to", "my", "email"].iter().enumerate().map(|(i, x)| w(0, 4.7 + i as f64 * 0.3, x))
+            .chain(["please", "send", "statement", "email", "again"].iter().enumerate().map(|(i, x)| w(0, 8.3 + i as f64 * 0.3, x)))
+            .chain(["something", "else", "entirely", "different", "now"].iter().enumerate().map(|(i, x)| w(0, 14.1 + i as f64 * 0.3, x)))
+            .collect();
+        let a = call(ExternalSignals { words, transfer_at: Some(15.0), ..Default::default() });
+        let rep = a.outcomes.iter().find(|o| o.kind == "repeat_count").expect("repeat found");
+        assert_eq!(rep.value, Some(1.0));
+        let tr = a.outcomes.iter().find(|o| o.kind == "transfer_requested_after_turn").unwrap();
+        assert!(tr.value.unwrap() >= 4.0, "{tr:?}");
+    }
+}

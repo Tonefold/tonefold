@@ -22,6 +22,7 @@ pub mod repeat;
 pub mod reply_model;
 pub mod stream;
 pub mod summary;
+pub mod synth;
 pub mod tones;
 pub mod turnout;
 pub mod types;

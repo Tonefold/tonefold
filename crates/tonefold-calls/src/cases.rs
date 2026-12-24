@@ -167,3 +167,45 @@ pub fn test(hearing: &Hearing, case: &Path, against: &HearArgs) -> Result<Outcom
     let (verdict, reason) = moments::judge_reply(&case.expectation, next.as_deref());
     Ok(Outcome { verdict: Some(verdict), reason, gap_s: moments::reply_gap(&turns, i), at_s: Some(turns[i].t0) })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonefold_speech::synth::*;
+
+    #[test]
+    fn save_then_test_pass_fail_and_no_match() {
+        let dir = std::env::temp_dir().join(format!("tonefold-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let say = |ch: usize, t0: f32, dur: f32| Say { ch, t0, voice: if ch == 0 { Voice::low() } else { Voice::high() }, utt: Utt::speech(dur) };
+        let write = |name: &str, says: &[Say]| {
+            let p = build_call(16000, 17.0, 2, says, Some(-62.0), 9).planes;
+            let path = dir.join(name);
+            write_wav(&path, &[&p[0], &p[1]], 16000).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let call = write("call.wav", &[say(1, 0.5, 2.0), say(0, 3.0, 1.5), say(1, 5.0, 2.0), say(0, 10.0, 1.5), say(1, 12.0, 2.0)]);
+        let other = write("other.wav", &[say(0, 0.5, 2.0), say(1, 3.0, 1.5)]);
+        let words = |reply: &str| format!(r#"[{{"who":"agent","start":5.0,"end":7.0,"text":"Shall I book Friday?"}},{{"who":"caller","start":10.0,"end":11.5,"text":"Yes."}},{{"who":"agent","start":12.0,"end":14.0,"text":"{reply}"}}]"#);
+        let args = |track: &str, signals: Option<String>| HearArgs { track: track.into(), signals, music: Some(false), ..Default::default() };
+        let hearing = Hearing::new();
+
+        let saved = save(&hearing, &args(&call, Some(words("Done."))), &dir.join("cases"), None).unwrap();
+        assert_eq!(saved.len(), 1);
+        let clip = tonefold_decode::decode_file(&saved[0].join("clip.wav")).unwrap();
+        assert_eq!(clip.planes.len(), 2, "both sides are kept");
+
+        let same = test(&hearing, &saved[0], &args(&call, Some(words("Done.")))).unwrap();
+        assert_eq!(same.exit_code(), 2, "nothing to judge by yet: {same:?}");
+
+        let file = saved[0].join("case.json");
+        let edited = std::fs::read_to_string(&file).unwrap().replace("\"agent_reply_contains\": []", "\"agent_reply_contains\": [\"to confirm\"]");
+        std::fs::write(&file, edited).unwrap();
+        assert_eq!(test(&hearing, &saved[0], &args(&call, Some(words("Done.")))).unwrap().exit_code(), 1);
+        assert_eq!(test(&hearing, &saved[0], &args(&call, Some(words("Just to confirm, Friday?")))).unwrap().exit_code(), 0);
+
+        let none = test(&hearing, &saved[0], &args(&other, None)).unwrap();
+        assert_eq!((none.verdict, none.exit_code()), (None, 2), "{none:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

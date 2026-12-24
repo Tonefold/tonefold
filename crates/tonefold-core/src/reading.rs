@@ -117,3 +117,31 @@ pub fn fmt_pct(p: f64) -> String {
         format!("{}{}%", if r < 0.0 { "-" } else { "+" }, r.abs() as i64)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatting() {
+        assert_eq!(fmt_secs(1.7), "1.7s");
+        assert_eq!(fmt_secs(0.354), "0.35s");
+        assert_eq!(fmt_secs(42.0), "42s");
+        assert_eq!(fmt_delta_secs(1.2), "+1.2s");
+        assert_eq!(fmt_delta_secs(-0.4), "-0.40s");
+        assert_eq!((fmt_pct(-36.4), fmt_pct(0.2), fmt_pct(12.0)), ("-36%".to_string(), "0%".to_string(), "+12%".to_string()));
+        assert_eq!(round(1.23456, 2), 1.23);
+    }
+
+    #[test]
+    fn confidence_ordering_and_json() {
+        assert_eq!(Confidence::High.min(Confidence::Low), Confidence::Low);
+        assert_eq!(Confidence::from_score(0.9), Confidence::High);
+        let r = Reading::estimate("pace", -36.0, "%", Confidence::Medium).at(1.0, 2.5).because("syllable nuclei");
+        let j = r.to_json().to_string();
+        assert_eq!(j, r#"{"id":"pace","value":-36,"unit":"%","kind":"estimate","confidence":"medium","evidence":[[1,2.5]],"note":"syllable nuclei"}"#);
+        let n = Reading::na("jitter", "%", "narrowband line");
+        assert!(n.is_na() && n.confidence == Confidence::NotAvailable);
+        assert!(n.to_json().to_string().contains(r#""value":null"#));
+    }
+}

@@ -1,3 +1,14 @@
+// Tonefold speech in the browser or Node, over the WebAssembly build. No dependencies.
+//
+//   import { Tonefold } from './tonefold.mjs';
+//   const tf = await Tonefold.load(await (await fetch('tonefold_wasm.wasm')).arrayBuffer());
+//   const call = tf.call({ callerRate: 16000, agentRate: 16000 });
+//   const lines = call.push(0, callerFloat32);   // string[]: lines that became final
+//   call.push(1, agentFloat32);                  // keep the channels in step (same duration)
+//   call.peek(0);                                // provisional line for the caller's latest turn
+//   call.finish(); call.transcript();
+//
+// Audio never leaves the page: only the returned lines do.
 export class Tonefold {
   static async load(bytes) {
     const { instance } = await WebAssembly.instantiate(bytes, {});
@@ -8,6 +19,11 @@ export class Tonefold {
     this.dec = new TextDecoder();
     this.enc = new TextEncoder();
   }
+  /**
+   * Describe a piece of music: `planes` is one Float32Array per channel (all the same length) at `rate` Hz, decoded by the
+   * page. Returns { card(tier = 'standard', audience = 'text'), json() }. One track at a time; call `free()` when done.
+   * Runs on one thread, so use it from a Web Worker to keep the page responsive.
+   */
   music(planes, rate, name = 'track') {
     const x = this.x;
     const frames = planes[0].length;

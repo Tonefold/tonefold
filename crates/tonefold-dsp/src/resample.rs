@@ -204,3 +204,92 @@ pub fn resample(x: &[f32], in_rate: u32, out_rate: u32) -> Vec<f32> {
     r.finish(&mut out);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(f: f64, fs: f64, n: usize) -> Vec<f32> {
+        (0..n).map(|i| libm::sin(2.0 * core::f64::consts::PI * f * i as f64 / fs) as f32).collect()
+    }
+    fn rms(x: &[f32]) -> f64 {
+        libm::sqrt(x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64)
+    }
+    fn tone_amp(x: &[f32], f: f64, fs: f64) -> f64 {
+        let w = 2.0 * core::f64::consts::PI * f / fs;
+        let (mut s1, mut s2) = (0.0, 0.0);
+        for v in x {
+            let s = *v as f64 + 2.0 * libm::cos(w) * s1 - s2;
+            s2 = s1;
+            s1 = s;
+        }
+        2.0 * libm::sqrt(s1 * s1 + s2 * s2 - 2.0 * libm::cos(w) * s1 * s2) / x.len() as f64
+    }
+    fn db(a: f64) -> f64 {
+        20.0 * libm::log10(a.max(1e-12))
+    }
+
+    #[test]
+    fn lengths_and_passthrough() {
+        let x = sine(440.0, 48000.0, 48000);
+        assert_eq!(resample(&x, 48000, 16000).len(), 16000);
+        assert_eq!(resample(&x, 48000, 16000).len(), Resampler::out_len_for(x.len(), 48000, 16000));
+        assert_eq!(resample(&sine(1.0, 44100.0, 44100), 44100, 16000).len(), 16000);
+        assert_eq!(resample(&sine(1.0, 8000.0, 8001), 8000, 16000).len(), 16002);
+        assert_eq!(resample(&x, 16000, 16000), x, "same rate is bit-exact");
+    }
+
+    #[test]
+    fn passband_gain_is_unity_for_every_common_rate() {
+        for &fs in &[8000u32, 11025, 22050, 24000, 32000, 44100, 48000] {
+            let f = 1000.0;
+            let y = resample(&sine(f, fs as f64, fs as usize), fs, 16000);
+            let mid = &y[y.len() / 4..3 * y.len() / 4];
+            assert!((db(tone_amp(mid, f, 16000.0)) - db(1.0)).abs() < 0.02, "{fs}: {} dB", db(tone_amp(mid, f, 16000.0)));
+        }
+    }
+
+    #[test]
+    fn stopband_and_images_are_rejected() {
+        let y = resample(&sine(12000.0, 48000.0, 48000), 48000, 16000);
+        let mid = &y[y.len() / 4..3 * y.len() / 4];
+        assert!(rms(mid) < 1e-3, "alias level {} dB", db(rms(mid)));
+        let y = resample(&sine(1000.0, 8000.0, 16000), 8000, 16000);
+        let mid = &y[y.len() / 4..3 * y.len() / 4];
+        assert!(db(tone_amp(mid, 7000.0, 16000.0)) < -70.0, "image {} dB", db(tone_amp(mid, 7000.0, 16000.0)));
+    }
+
+    #[test]
+    fn timing_is_preserved() {
+        let fs = 44100.0;
+        let x: Vec<f32> = (0..44100).map(|i| libm::exp(-((i as f64 - 22050.0) / 200.0).powi(2)) as f32).collect();
+        let y = resample(&x, 44100, 16000);
+        let peak = y.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+        assert!((peak as i64 - 8000).abs() <= 1, "peak at {peak}");
+        let _ = fs;
+    }
+
+    #[test]
+    fn streaming_equals_one_shot_for_any_chunking() {
+        let x: Vec<f32> = (0..30011).map(|i| libm::sin(i as f64 * 0.37) as f32 * 0.5 + libm::cos(i as f64 * 0.011) as f32 * 0.3).collect();
+        for &(a, b) in &[(44100u32, 16000u32), (8000, 16000), (48000, 16000), (22050, 16000)] {
+            let whole = resample(&x, a, b);
+            for chunk in [1usize, 7, 160, 441, 5000, 30011] {
+                let mut r = Resampler::new(a, b);
+                let mut out = Vec::new();
+                for c in x.chunks(chunk) {
+                    r.push(c, &mut out);
+                }
+                r.finish(&mut out);
+                assert_eq!(out, whole, "{a}->{b} chunk {chunk}");
+            }
+        }
+    }
+
+    #[test]
+    fn odd_rate_uses_the_on_the_fly_path() {
+        let y = resample(&sine(1000.0, 44101.0, 44101), 44101, 16000);
+        let mid = &y[y.len() / 4..3 * y.len() / 4];
+        assert!((db(tone_amp(mid, 1000.0, 16000.0))).abs() < 0.02);
+    }
+}

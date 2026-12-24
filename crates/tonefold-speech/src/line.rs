@@ -195,3 +195,78 @@ impl LineAcc {
         LineQuality { native_rate: self.native_rate, speech_s, bandwidth_hz, noise_dbfs: noise, snr_db: snr, clipped_share, dropouts, dropout_s, verdict: v, stt_verdict: sv, reasons }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::Front;
+    use crate::synth::*;
+    use crate::vad::Vad;
+
+    pub(crate) fn quality(x: &[f32], rate: u32) -> LineQuality {
+        let mut fr = Front::new(rate);
+        fr.push(x);
+        fr.finish_input();
+        let (mut vad, mut acc) = (Vad::new(), LineAcc::new(rate));
+        let mut h = 0u64;
+        while let Some(f) = fr.next(f32::NEG_INFINITY) {
+            vad.step(h, &f, false);
+            acc.step(&f, &fr.power, &fr.hop, vad.is_speech(), vad.noise_floor_db());
+            h += 1;
+        }
+        acc.snapshot()
+    }
+
+    fn call(rate: u32, floor: Option<f32>) -> Vec<f32> {
+        let says: Vec<Say> = (0..5).map(|k| Say { ch: 0, t0: 0.5 + k as f32 * 3.0, voice: Voice::low(), utt: Utt::speech(2.4) }).collect();
+        build_call(rate, 16.0, 1, &says, floor, 21).planes.remove(0)
+    }
+
+    #[test]
+    fn clean_wideband_line_is_good() {
+        let q = quality(&call(16000, Some(-75.0)), 16000);
+        assert_eq!(q.verdict, Verdict::Good, "{:?}", q.reasons);
+        assert!(q.bandwidth_hz.unwrap() > 5500.0, "bandwidth {:?}", q.bandwidth_hz);
+        assert!(q.snr_db.unwrap() > 30.0 && q.dropouts == 0);
+    }
+
+    #[test]
+    fn phone_line_reads_narrowband_and_noise_is_measured() {
+        let x = call(16000, Some(-60.0));
+        let q = quality(&telephony(&x, 16000), 8000);
+        let bw = q.bandwidth_hz.unwrap();
+        assert!((2800.0..4100.0).contains(&bw), "phone bandwidth {bw}");
+        assert!(q.reasons.iter().any(|r| r.contains("narrowband")) && q.verdict != Verdict::Good);
+        let n = quality(&call(16000, Some(-50.0)), 16000);
+        let s = n.snr_db.unwrap();
+        assert!((15.0..32.0).contains(&s), "snr {s}");
+        let very = quality(&call(16000, Some(-36.0)), 16000);
+        assert!(very.snr_db.unwrap() < 14.0 && very.verdict != Verdict::Good, "{very:?}");
+    }
+
+    #[test]
+    fn clipping_and_dropouts_are_counted() {
+        let mut x = call(16000, Some(-70.0));
+        let clipped: Vec<f32> = x.iter().map(|v| (v * 40.0).clamp(-0.995, 0.995)).collect();
+        let q = quality(&clipped, 16000);
+        assert!(q.clipped_share > 0.01 && q.verdict == Verdict::Poor, "{q:?}");
+        assert_eq!(q.stt_verdict, Verdict::Good, "clipping must not lower speech-to-text trust: {q:?}");
+        for i in (1.2 * 16000.0) as usize..(1.26 * 16000.0) as usize {
+            x[i] = 0.0;
+        }
+        for i in (4.1 * 16000.0) as usize..(4.12 * 16000.0) as usize {
+            x[i] = 0.0;
+        }
+        let d = quality(&x, 16000);
+        assert_eq!(d.dropouts, 2, "{d:?}");
+        assert!((d.dropout_s - 0.08).abs() < 0.021, "{}", d.dropout_s);
+        assert!(d.verdict == Verdict::Fair);
+    }
+
+    #[test]
+    fn digitally_clean_gaps_have_no_snr_to_report() {
+        let q = quality(&call(16000, None), 16000);
+        assert!(q.snr_db.is_none() || q.snr_db.unwrap() >= 60.0);
+        assert!(q.bandwidth_hz.is_some());
+    }
+}

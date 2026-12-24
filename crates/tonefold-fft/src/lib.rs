@@ -137,3 +137,113 @@ impl RealFft {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustfft::{num_complex::Complex, FftPlanner};
+
+    fn signal(n: usize) -> Vec<f32> {
+        let mut s = 0x2545_F491u32;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                (s >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    fn run(n: usize, x: &[f32]) -> Vec<C32> {
+        let f = RealFft::new(n);
+        let mut sc = vec![0.0f32; f.scratch_len()];
+        let mut out = vec![[0.0; 2]; f.out_len()];
+        f.forward(x, &mut sc, &mut out);
+        out
+    }
+
+    #[test]
+    fn inverse_undoes_forward() {
+        for n in [8, 16, 64, 512, 1024, 2048, 4096] {
+            let f = RealFft::new(n);
+            let x = signal(n);
+            let spec = run(n, &x);
+            let mut sc = vec![0.0f32; f.scratch_len()];
+            let mut back = vec![0.0f32; n];
+            f.inverse(&spec, &mut sc, &mut back);
+            let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+            let err = x.iter().zip(&back).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(err / peak < 2e-6, "n={n} rel err {}", err / peak);
+        }
+    }
+
+    #[test]
+    fn inverse_matches_rustfft() {
+        for n in [512, 1024, 4096] {
+            let f = RealFft::new(n);
+            let spec = run(n, &signal(n));
+            let mut sc = vec![0.0f32; f.scratch_len()];
+            let mut got = vec![0.0f32; n];
+            f.inverse(&spec, &mut sc, &mut got);
+
+            let mut full: Vec<Complex<f32>> = spec.iter().map(|c| Complex::new(c[0], c[1])).collect();
+            for k in (1..n / 2).rev() {
+                full.push(Complex::new(spec[k][0], -spec[k][1]));
+            }
+            assert_eq!(full.len(), n);
+            let mut planner = FftPlanner::new();
+            planner.plan_fft_inverse(n).process(&mut full);
+            let want: Vec<f32> = full.iter().map(|c| c.re / n as f32).collect();
+
+            let peak = want.iter().fold(0f32, |m, v| m.max(v.abs()));
+            let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(err / peak < 2e-6, "n={n} rel err {}", err / peak);
+        }
+    }
+
+    #[test]
+    fn matches_f64_dft() {
+        for n in [8, 16, 64, 512, 1024, 2048, 4096] {
+            let x = signal(n);
+            let got = run(n, &x);
+            let mut peak = 0f64;
+            let mut err = 0f64;
+            for (k, g) in got.iter().enumerate() {
+                let (mut re, mut im) = (0f64, 0f64);
+                for (t, v) in x.iter().enumerate() {
+                    let a = -2.0 * core::f64::consts::PI * ((k * t) % n) as f64 / n as f64;
+                    re += *v as f64 * libm::cos(a);
+                    im += *v as f64 * libm::sin(a);
+                }
+                peak = peak.max(libm::sqrt(re * re + im * im));
+                err = err.max(libm::sqrt((re - g[0] as f64).powi(2) + (im - g[1] as f64).powi(2)));
+            }
+            assert!(err / peak < 2e-6, "n={n} rel err {}", err / peak);
+        }
+    }
+
+    #[test]
+    fn matches_rustfft() {
+        for n in [512, 1024, 4096] {
+            let x = signal(n);
+            let got = run(n, &x);
+            let mut buf: Vec<Complex<f32>> = x.iter().map(|&v| Complex::new(v, 0.0)).collect();
+            FftPlanner::new().plan_fft_forward(n).process(&mut buf);
+            let peak = buf.iter().map(|c| c.norm()).fold(0f32, f32::max);
+            let err = got.iter().zip(&buf).map(|(g, r)| ((g[0] - r.re).powi(2) + (g[1] - r.im).powi(2)).sqrt()).fold(0f32, f32::max);
+            assert!(err / peak < 2e-6, "n={n} rel err {}", err / peak);
+        }
+    }
+
+    #[test]
+    fn golden_hash() {
+        let out = run(1024, &signal(1024));
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for c in &out {
+            for v in c {
+                h = (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        assert_eq!(h, GOLDEN, "fft output changed: {h:#018x}");
+    }
+    const GOLDEN: u64 = 0x1d6be55f2fac6fdf;
+}

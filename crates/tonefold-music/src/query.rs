@@ -197,3 +197,17 @@ pub fn rank(takes: &[&Analysis], reference: &Analysis) -> Vec<(usize, f64)> {
     v.sort_by(|a, b| a.1.total_cmp(&b.1));
     v
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("bars 33-48", 100), Some((32, 48)));
+        assert_eq!(parse_range("7", 100), Some((6, 7)));
+        assert_eq!(parse_range("90-200", 100), Some((89, 100)));
+        assert_eq!(parse_range("0-5", 100), None);
+        assert_eq!(parse_range("120", 100), None);
+    }
+}

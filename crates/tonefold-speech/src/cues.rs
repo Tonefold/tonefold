@@ -140,3 +140,95 @@ pub fn surprise(t: &TurnOut, b: &Baseline, text: &Text) -> Option<Surprise> {
         baseline_ready: t.baseline_ready,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Metric;
+    use tonefold_core::reading::{Confidence, Reading};
+
+    fn text(s: &str) -> Text {
+        let raw: Vec<String> = s.split_whitespace().map(String::from).collect();
+        let norm = raw.iter().map(|w| w.chars().filter(|c| c.is_alphanumeric() || *c == '\'').flat_map(char::to_lowercase).collect()).collect();
+        Text { raw, norm, floor_bids: (0, 0.0), host_kind: None }
+    }
+
+    fn turn(pause: f64, pace: f64, range: f64, level_vs: f64, slope: Option<f64>, ready: bool) -> TurnOut {
+        let m = |id: &'static str, v: f64, vs: Option<f64>| Metric { reading: Reading::exact(id, v, ""), vs_base: vs };
+        let mut metrics = vec![m("pace", pace, Some((pace - 4.0) / 4.0 * 100.0)), m("pitch_range", range, Some((range - 8.0) / 8.0 * 100.0)), m("level", -30.0 + level_vs, Some(level_vs))];
+        if let Some(s) = slope {
+            metrics.push(m("end_slope", s, None));
+        }
+        TurnOut {
+            index: 5,
+            ch: 0,
+            role: Role::Caller,
+            t0: 10.0,
+            t1: 12.0,
+            speech_s: 1.5,
+            gap_s: Some(pause),
+            after: Some(4),
+            metrics,
+            overlaps: 0,
+            overlapped: 0,
+            backchannels: 0,
+            confidence: Confidence::High,
+            lang: None,
+            code_switch: false,
+            stt_trust: Confidence::High,
+            baseline_ready: ready,
+            latency: None,
+            surprise: None,
+            repeat_of: None,
+        }
+    }
+
+    fn usual() -> Baseline {
+        Baseline { pause: vec![0.4, 0.5, 0.6, 0.5, 0.45], pace: vec![3.8, 4.0, 4.2, 4.1, 3.9], range: vec![7.0, 8.0, 9.0, 8.5, 7.5], level: vec![-30.0; 5] }
+    }
+
+    #[test]
+    fn agents_get_no_surprise_facts() {
+        let mut a = turn(1.7, 2.6, 3.0, -9.0, None, true);
+        a.role = Role::AiAgent;
+        assert!(surprise(&a, &usual(), &text("I'll pay on Friday")).is_none());
+    }
+
+    #[test]
+    fn a_turn_too_short_for_prosody_still_has_its_pause() {
+        let mut n = turn(4.4, 0.0, 0.0, 0.0, None, false);
+        n.metrics.retain(|m| m.reading.id == "level");
+        let s = surprise(&n, &Baseline::default(), &text("Yes. That works.")).unwrap();
+        assert_eq!(s.pause_s, Some(4.4));
+        assert_eq!(s.pace_z, None);
+        assert_eq!(s.range_z, None);
+        assert_eq!(s.reply_type, Reply::Agreement);
+    }
+
+    #[test]
+    fn surprise_is_pack_independent_by_construction() {
+        let s1 = surprise(&turn(1.7, 2.6, 3.0, -2.0, None, true), &usual(), &text("I'll pay on Friday.")).unwrap();
+        let s2 = surprise(&turn(1.7, 2.6, 3.0, -2.0, None, true), &usual(), &text("I'll pay on Friday.")).unwrap();
+        assert_eq!(s1.pause_s, s2.pause_s);
+        assert_eq!(s1.pause_baseline, s2.pause_baseline);
+        assert_eq!(s1.pace_z, s2.pace_z);
+    }
+
+    #[test]
+    fn reply_kinds() {
+        assert_eq!(reply_kind(&text("Yes. That works.")), Reply::Agreement);
+        assert_eq!(reply_kind(&text("theek hai")), Reply::Agreement);
+        assert_eq!(reply_kind(&text("I will send it today")), Reply::Commitment);
+        assert_eq!(reply_kind(&text("nahi abhi nahi")), Reply::Refusal);
+        assert_eq!(reply_kind(&text("what time is it?")), Reply::Question);
+        assert_eq!(reply_kind(&text("The blue one near the door")), Reply::Other);
+        assert_eq!(reply_kind(&Text::default()), Reply::Unknown);
+    }
+
+    #[test]
+    fn hedged_words_are_flagged() {
+        assert!(hedged(&text("Maybe I'll pay on Friday")));
+        assert!(hedged(&text("um yes I guess")));
+        assert!(!hedged(&text("Yes that's fine")));
+    }
+}

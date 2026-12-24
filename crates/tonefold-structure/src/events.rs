@@ -344,3 +344,88 @@ pub fn story(events: &[Event], c: &Curves, g: &Grid) -> String {
 pub fn median_f(v: &[f32]) -> f32 {
     median(v)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synth() -> (Curves, Grid) {
+        let beats: Vec<f64> = (0..128).map(|i| i as f64 * 0.5).collect();
+        let g = Grid::new(&beats, &(0..128).step_by(4).collect::<Vec<_>>());
+        let n = 32;
+        let f = |fun: &dyn Fn(usize) -> f32| (0..n).map(fun).collect::<Vec<f32>>();
+        let c = Curves {
+            unit: g.unit,
+            t: g.t[..n].to_vec(),
+            loud: f(&|k| if k < 8 { -24.0 } else if k < 16 { -20.0 } else if (24..28).contains(&k) { -22.0 } else { -12.0 }),
+            low: f(&|k| if k < 16 { -15.0 } else if (24..28).contains(&k) { -12.0 } else { 3.0 }),
+            mid: f(&|k| if k < 8 { -3.0 } else { 3.0 }),
+            high: f(&|k| if k >= 8 { 4.0 } else { -4.0 }),
+            bright: f(&|k| if k < 8 { 800.0 } else if k < 16 { 800.0 + 250.0 * (k - 8) as f32 } else { 2400.0 }),
+            density: f(&|k| if k < 8 { 4.0 } else if k < 16 { 4.0 + 2.0 * (k - 8) as f32 } else { 16.0 }),
+            activity: f(&|k| if k < 8 { 0.1 } else if k < 16 { 0.1 + 0.05 * (k - 8) as f32 } else if (24..28).contains(&k) { 0.2 } else { 0.95 }),
+            novelty: vec![0.0; n],
+        };
+        (c, g)
+    }
+
+    #[test]
+    fn finds_drop_buildup_arc_and_layers_in_a_synthetic_arc() {
+        let (c, g) = synth();
+        let d = drops(&c, &g);
+        assert!(d.iter().any(|e| e.index == 16), "drops {:?}", d.iter().map(|e| e.index).collect::<Vec<_>>());
+        let b = buildups(&c, &g, &d);
+        let bu = b.iter().find(|e| (6..=12).contains(&e.index)).unwrap_or_else(|| panic!("buildups {:?}", b.iter().map(|e| (e.index, e.strength, e.cues.clone())).collect::<Vec<_>>()));
+        assert!(bu.strength > 0.6, "{bu:?}");
+        let a = arc_events(&c, &g);
+        assert!(a.iter().any(|e| e.kind == Kind::Breakdown && (22..=28).contains(&e.index)), "{:?}", a.iter().map(|e| (e.kind, e.index)).collect::<Vec<_>>());
+        let l = layers(&c, &g);
+        assert!(l.iter().any(|e| e.kind == Kind::LayerIn && e.index.abs_diff(16) <= 1 && e.cues[0].1 == 0.0), "{:?}", l.iter().map(|e| (e.kind, e.index, e.cues[0].1)).collect::<Vec<_>>());
+        let mut all = [d, b, a, l].concat();
+        sort(&mut all);
+        let s = story(&all, &c, &g);
+        assert!(s.starts_with("intro at low energy") && s.contains("drop bar 17") && s.contains("build bar ") && s.ends_with("outro at high energy"), "{s}");
+    }
+
+    #[test]
+    fn flat_track_has_no_events() {
+        let (mut c, g) = synth();
+        let n = g.len();
+        c.low = vec![0.0; n];
+        c.mid = vec![0.0; n];
+        c.high = vec![0.0; n];
+        c.loud = vec![-14.0; n];
+        c.bright = vec![1500.0; n];
+        c.density = vec![8.0; n];
+        c.activity = vec![0.5; n];
+        let all = [drops(&c, &g), buildups(&c, &g, &[]), arc_events(&c, &g), layers(&c, &g)].concat();
+        assert!(all.is_empty(), "{all:?}");
+    }
+
+    #[test]
+    fn silence_and_tempo_and_key() {
+        let (_, g) = synth();
+        let mut p = vec![1e-3f64; 300];
+        p[100..130].iter_mut().for_each(|x| *x = 0.0);
+        let s = silences(&p, &g);
+        assert_eq!(s.len(), 1);
+        assert!((s[0].t - 10.0).abs() < 1e-9 && s[0].cues[0].1 == 3.0);
+        let beats: Vec<f64> = (0..128).map(|i| i as f64 * 0.5).collect();
+        let t = tempo_changes(&[120.0, 120.0, 120.0, 132.0, 132.0, 132.0, 132.0], &beats, &g);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].index, 6, "beat 24 = bar 7 (0-based 6)");
+        assert!(tempo_changes(&[120.0, 120.0, 120.0, 240.0, 240.0, 240.0], &beats, &g).is_empty(), "octave jumps are not changes");
+        let k = key_changes(&[KeySpan { t: 0.0, key: 0, conf: 0.9 }, KeySpan { t: 20.0, key: 7, conf: 0.6 }], &g);
+        assert_eq!(k.len(), 1);
+        assert_eq!(k[0].index, 10);
+    }
+
+    #[test]
+    fn arc_recovers_breakpoints() {
+        let y: Vec<f32> = (0..60).map(|i| if i < 20 { 0.1 } else if i < 40 { 0.1 + 0.8 * (i - 20) as f32 / 20.0 } else { 0.9 }).collect();
+        let seg = arc(&y, 4);
+        let idx: Vec<usize> = seg.iter().map(|s| s.0).collect();
+        assert!(idx.len() >= 3 && idx.len() <= ARC_MAX_SEG, "{seg:?}");
+        assert!(idx.iter().any(|&i| i.abs_diff(20) <= 2) && idx.iter().any(|&i| i.abs_diff(40) <= 2), "{seg:?}");
+    }
+}

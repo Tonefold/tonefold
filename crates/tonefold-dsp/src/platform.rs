@@ -36,3 +36,20 @@ pub fn playback(p: &Platform, integrated_lufs: f64, true_peak_dbtp: f64) -> Play
     let room = (p.ceiling_dbtp - true_peak_dbtp).max(0.0);
     Playback { gain_db: want.min(room), headroom_limited: room < want }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spotify_documented_example() {
+        let p = playback(&PLATFORMS[0], -20.0, -5.0);
+        assert_eq!(p, Playback { gain_db: 4.0, headroom_limited: true });
+    }
+
+    #[test]
+    fn loud_master_is_turned_down() {
+        let p = playback(&PLATFORMS[0], -8.2, -0.3);
+        assert!((p.gain_db + 5.8).abs() < 1e-9);
+    }
+}

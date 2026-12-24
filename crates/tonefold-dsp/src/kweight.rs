@@ -45,3 +45,22 @@ pub fn k_weighting(fs: f64) -> [Biquad; 2] {
     let hp = Biquad::new([1.0, -2.0, 1.0], [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0]);
     [shelf, hp]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_published_48k() {
+        let [s, h] = k_weighting(48000.0);
+        let (sb, sa) = s.coeffs();
+        let (hb, ha) = h.coeffs();
+        let want_sb = [1.53512485958697, -2.69169618940638, 1.19839281085285];
+        let want_sa = [-1.69065929318241, 0.73248077421585];
+        let want_ha = [-1.99004745483398, 0.99007225036621];
+        for (g, w) in sb.iter().zip(want_sb).chain(sa.iter().zip(want_sa)).chain(ha.iter().zip(want_ha)) {
+            assert!((g - w).abs() < 1e-9, "{g} vs {w}");
+        }
+        assert_eq!(hb, [1.0, -2.0, 1.0]);
+    }
+}

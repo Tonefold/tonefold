@@ -176,3 +176,114 @@ pub(crate) fn states(p: &[f32], g: &Grid) -> Vec<bool> {
     absorb_short_runs(&mut st, MIN_RUN_BARS * g.ubar);
     st
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::events::{self, Kind};
+    use tonefold_dsp::pyramid::log_mel;
+
+    pub const FS: f64 = 22050.0;
+    const TAU: f64 = core::f64::consts::TAU;
+
+    fn lcg(s: &mut u32) -> f64 {
+        *s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+        (*s >> 8) as f64 / (1u32 << 24) as f64 - 0.5
+    }
+
+    pub fn voice(secs: f64) -> Vec<f32> {
+        let n = (FS * secs) as usize;
+        let (mut ph, mut out) = ([0f64; 24], vec![0f32; n]);
+        for i in 0..n {
+            let t = i as f64 / FS;
+            let note = [220.0, 247.0, 262.0, 294.0, 262.0, 247.0][((t / 0.5) as usize) % 6];
+            let f0 = note * libm::pow(2.0, 0.6 * libm::sin(TAU * 5.5 * t) / 12.0 + 0.3 * libm::sin(TAU * 0.9 * t) / 12.0);
+            let vowel = (t / 1.0) as usize % 2;
+            let (f1, f2) = if vowel == 0 { (700.0, 1200.0) } else { (330.0, 2300.0) };
+            let mut s = 0.0;
+            for h in 1..24 {
+                let f = f0 * h as f64;
+                ph[h] += TAU * f / FS;
+                let env = libm::exp(-0.5 * libm::pow((f - f1) / 120.0, 2.0)) + 0.6 * libm::exp(-0.5 * libm::pow((f - f2) / 200.0, 2.0)) + 0.05 / h as f64;
+                s += env * libm::sin(ph[h]);
+            }
+            out[i] = (0.1 * s) as f32;
+        }
+        out
+    }
+
+    pub fn organ(secs: f64) -> Vec<f32> {
+        (0..(FS * secs) as usize).map(|i| {
+            let t = i as f64 / FS;
+            (0..8).map(|h| (1.0 / (1.0 + h as f64)) * (libm::sin(TAU * 220.0 * (h + 1) as f64 * t) + libm::sin(TAU * 277.2 * (h + 1) as f64 * t))).sum::<f64>() as f32 * 0.06
+        }).collect()
+    }
+
+    pub fn noise(secs: f64) -> Vec<f32> {
+        let mut s = 9u32;
+        let (mut a, mut b) = (0.0, 0.0);
+        (0..(FS * secs) as usize).map(|_| { let w = lcg(&mut s); b += 0.2 * (w - b); a += 0.2 * (b - a); (a * 0.8) as f32 }).collect()
+    }
+
+    pub fn drums(secs: f64) -> Vec<f32> {
+        let mut s = 5u32;
+        let n = (FS * secs) as usize;
+        let mut out = vec![0f32; n];
+        let beat = (FS * 0.25) as usize;
+        for i in 0..n {
+            let p = i % beat;
+            let env = libm::exp(-(p as f64) / (FS * 0.03));
+            let kick = if (i / beat) % 2 == 0 { libm::sin(TAU * 60.0 * p as f64 / FS) } else { 0.0 };
+            out[i] = (env * (0.6 * kick + 0.5 * lcg(&mut s))) as f32;
+        }
+        out
+    }
+
+    fn lik(x: &[f32]) -> (f32, [f32; 5]) {
+        let m = log_mel(x, FS);
+        let beats: Vec<f64> = (0..(x.len() as f64 / FS / 0.5) as usize).map(|i| i as f64 * 0.5).collect();
+        let g = Grid::new(&beats, &(0..beats.len()).step_by(4).collect::<Vec<_>>());
+        let v = analyze(&m, &g);
+        let k = v.likelihood.len();
+        let f = v.features[k / 2];
+        (mean(&v.likelihood[1..k - 1]), f)
+    }
+
+    #[test]
+    fn fitted_model_matches_sklearn() {
+        for (x, want) in crate::vocal_model::FIXTURES.iter() {
+            let got = crate::vocal_model::probability(x);
+            assert!((got - want).abs() < 1e-5, "{got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn voice_beats_steady_and_noisy_sources() {
+        let (pv, fv) = lik(&voice(24.0));
+        let (po, fo) = lik(&organ(24.0));
+        let (pn, fnn) = lik(&noise(24.0));
+        let (pd, fd) = lik(&drums(24.0));
+        eprintln!("voice {pv:.2} {fv:?}\norgan {po:.2} {fo:?}\nnoise {pn:.2} {fnn:?}\ndrums {pd:.2} {fd:?}");
+        assert!(pv > 0.5, "voice {pv}");
+        assert!(po < 0.5 && pn < 0.5 && pd < 0.5, "organ {po} noise {pn} drums {pd}");
+        assert!(pv > po + 0.2 && pv > pn + 0.2 && pv > pd + 0.2);
+    }
+
+    #[test]
+    fn vocal_in_event_when_voice_enters() {
+        let mut x = organ(24.0);
+        let v = voice(24.0);
+        for i in x.len() / 2..x.len() {
+            x[i] = v[i];
+        }
+        let m = log_mel(&x, FS);
+        let beats: Vec<f64> = (0..48).map(|i| i as f64 * 0.5).collect();
+        let g = Grid::new(&beats, &(0..48).step_by(4).collect::<Vec<_>>());
+        let vo = analyze(&m, &g);
+        let ev = events::vocal_events(&vo, &g);
+        let e = ev.iter().find(|e| e.kind == Kind::VocalIn).unwrap_or_else(|| panic!("no vocal_in: {:?}", vo.likelihood));
+        assert!((e.t - 12.0).abs() <= 4.0, "vocal_in at {} ({:?})", e.t, vo.likelihood);
+        assert!(vo.first_entry.is_some() && vo.vocal_share > 0.2 && vo.vocal_share < 0.8);
+        assert_eq!(vo.experimental, EXPERIMENTAL);
+    }
+}

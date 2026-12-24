@@ -142,3 +142,44 @@ fn pattern(hits: Vec<Hit>, grid: &crate::bars::Grid, bt: &[f64]) -> Drums {
     }
     out
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use crate::{analyze, synth::*};
+
+    pub(crate) fn groove_audio(bpm: f64, bars: usize, snare_shift_s: f64, swing: f64, extra_kick: bool) -> Vec<f32> {
+        let spb = 60.0 / bpm;
+        let mut x = vec![0f32; (FS * (spb * 4.0 * bars as f64 + 1.0)) as usize];
+        let mut rng = Lcg(5);
+        for v in x.iter_mut() { *v = rng.next() * 0.002; }
+        for b in 0..bars {
+            let t0 = 0.5 + b as f64 * 4.0 * spb;
+            for beat in 0..4 {
+                let tb = t0 + beat as f64 * spb;
+                if beat == 0 || beat == 2 { add(&mut x, tb, 'K', 1.0, &mut rng); }
+                if beat == 1 || beat == 3 { add(&mut x, tb + snare_shift_s, 'S', 0.8, &mut rng); }
+                add(&mut x, tb, 'H', 0.5, &mut rng);
+                add(&mut x, tb + spb * swing / (1.0 + swing), 'H', 0.35, &mut rng);
+            }
+            if extra_kick { add(&mut x, t0 + 2.5 * spb, 'K', 0.8, &mut rng); }
+        }
+        x
+    }
+
+    #[test]
+    fn pattern_rows_recover_groove() {
+        let x = groove_audio(120.0, 12, 0.0, 1.0, true);
+        let (m, r) = pipeline(&x);
+        let g = analyze(&m, &r, None);
+        let rows = &g.drums.rows;
+        println!("{rows:?} conf {:?} phased {}", g.drums.conf, g.drums.phased);
+        fn w_rot(want: &str, got: &str) -> bool { want.chars().zip(got.chars()).all(|(a, b)| a != 'x' || b == 'x') && got.matches('x').count() <= want.matches('x').count() + 2 }
+        let want = ["x.......x.x.....", "....x.......x...", "x...x...x...x..."];
+        for (v, w) in want.iter().enumerate() {
+            let p: String = g.drums.patterns[v].iter().map(|&b| if b { 'x' } else { '.' }).collect();
+            let rot = |s: &str, k: usize| format!("{}{}", &s[k..], &s[..k]);
+            let ok = |k: usize| if v == 0 { w_rot(&rot(w, k), &p) } else { rot(w, k) == p };
+            assert!((0..16).step_by(4).any(ok), "voice {v}: got {p}");
+        }
+    }
+}

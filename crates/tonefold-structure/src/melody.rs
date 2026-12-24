@@ -252,3 +252,56 @@ pub fn summarize(tr: &Track, keep: impl Fn(f64) -> bool) -> Melody {
 pub fn analyze(x: &[f32], fs_b: f64) -> Melody {
     summarize(&track(x, fs_b), |_| true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const FS: f64 = 22050.0;
+    const TAU: f64 = core::f64::consts::TAU;
+    fn hz(m: f64) -> f64 {
+        440.0 * libm::pow(2.0, (m - 69.0) / 12.0)
+    }
+    fn tone(f: f64, t: f64) -> f64 {
+        (1..=6).map(|h| libm::sin(TAU * f * h as f64 * t) / h as f64).sum()
+    }
+
+    #[test]
+    fn note_names() {
+        assert_eq!(note_name(69.0), "A4");
+        assert_eq!(note_name(60.2), "C4");
+        assert_eq!(note_name(61.0), "C#4");
+        assert_eq!(note_name(33.0), "A1");
+    }
+
+    #[test]
+    fn single_sine_is_that_note() {
+        let x: Vec<f32> = (0..(FS * 4.0) as usize).map(|i| (0.5 * libm::sin(TAU * 440.0 * i as f64 / FS)) as f32).collect();
+        let m = analyze(&x, FS);
+        assert_eq!(m.register_note, "A4", "{m:?}");
+        assert!((m.low_midi - 69.0).abs() < 0.4 && (m.high_midi - 69.0).abs() < 0.4, "{m:?}");
+        assert!(m.confidence > 0.8 && m.voiced_fraction > 0.9, "{m:?}");
+    }
+
+    #[test]
+    fn melody_over_a_pad_gives_the_range() {
+        let notes = [60.0, 64.0, 67.0, 69.0, 67.0, 64.0, 72.0, 62.0];
+        let n = (FS * 0.5 * notes.len() as f64 * 2.0) as usize;
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / FS;
+                let m = notes[((t / 0.5) as usize) % notes.len()];
+                let pad: f64 = [36.0, 43.0, 52.0].iter().map(|&p| tone(hz(p), t) * 0.12).sum();
+                (0.2 * tone(hz(m), t) + 0.2 * pad) as f32
+            })
+            .collect();
+        let m = analyze(&x, FS);
+        assert!((m.low_midi - 60.0).abs() <= 2.5, "low {m:?}");
+        assert!((m.high_midi - 72.0).abs() <= 1.5, "high {m:?}");
+        assert!(m.register_midi >= 62.0 && m.register_midi <= 69.5, "register {m:?}");
+    }
+
+    #[test]
+    fn silence_and_noise_are_not_melody() {
+        assert_eq!(analyze(&vec![0.0; 44100], FS).voiced_fraction, 0.0);
+    }
+}

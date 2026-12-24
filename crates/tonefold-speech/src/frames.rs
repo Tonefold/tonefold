@@ -593,3 +593,237 @@ impl Front {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(f: f64, fs: f64, n: usize, a: f32) -> Vec<f32> {
+        (0..n).map(|i| a * libm::sin(2.0 * core::f64::consts::PI * f * i as f64 / fs) as f32).collect()
+    }
+
+    fn frames(x: &[f32], rate: u32) -> Vec<Frame> {
+        let mut fr = Front::new(rate);
+        fr.push(x);
+        fr.finish_input();
+        std::iter::from_fn(|| fr.next(f32::NEG_INFINITY)).collect()
+    }
+
+    #[test]
+    fn batch_path_matches_next_bit_for_bit() {
+        let mut x: Vec<f32> = (0..16000 * 3)
+            .map(|i| {
+                let t = i as f64 / 16000.0;
+                (libm::sin(2.0 * core::f64::consts::PI * 180.0 * t) * 0.3 + libm::sin(2.0 * core::f64::consts::PI * 2200.0 * t) * 0.05) as f32
+            })
+            .collect();
+        for s in &mut x[16000..16000 + 4000] {
+            *s = 0.0;
+        }
+        let want = frames(&x, 16000);
+
+        let mut fr = Front::new(16000);
+        fr.push(&x);
+        fr.finish_input();
+        let count = fr.ready_hops();
+        assert_eq!(count, want.len());
+        let window = fr.batch_window(count);
+        let mid = count / 2;
+        let mut got = vec![Frame::default(); count];
+        let mut power = vec![0f32; count * BINS];
+        let mut cspec = vec![[0f32; 2]; count * BINS];
+        let mut hop = vec![0f32; count * HOP];
+        let mut sc1 = Scratch::new();
+        let mut sc2 = Scratch::new();
+        let (g1, g2) = got.split_at_mut(mid);
+        let (p1, p2) = power.split_at_mut(mid * BINS);
+        let (c1, c2) = cspec.split_at_mut(mid * BINS);
+        let (h1, h2) = hop.split_at_mut(mid * HOP);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for i in 0..mid {
+                    g1[i] = measure(&fr, &mut sc1, hop_window(&window, i), f32::NEG_INFINITY, &mut p1[i * BINS..(i + 1) * BINS], &mut c1[i * BINS..(i + 1) * BINS], &mut h1[i * HOP..(i + 1) * HOP]);
+                }
+            });
+            s.spawn(|| {
+                for i in 0..count - mid {
+                    let j = mid + i;
+                    g2[i] = measure(&fr, &mut sc2, hop_window(&window, j), f32::NEG_INFINITY, &mut p2[i * BINS..(i + 1) * BINS], &mut c2[i * BINS..(i + 1) * BINS], &mut h2[i * HOP..(i + 1) * HOP]);
+                }
+            });
+        });
+        fr.finish_lk_flux(&mut got, &hop, &power);
+        fr.commit_batch(count);
+
+        for (i, (w, g)) in want.iter().zip(&got).enumerate() {
+            let bits = |f: &Frame| -> [u32; 16] {
+                [
+                    f.db.to_bits(),
+                    f.lk.to_bits(),
+                    f.f0.to_bits(),
+                    f.voicing.to_bits(),
+                    f.flatness.to_bits(),
+                    f.flux.to_bits(),
+                    f.centroid_hz.to_bits(),
+                    f.tonality2.to_bits(),
+                    f.band_share.to_bits(),
+                    f.zcr.to_bits(),
+                    f.zero as u32,
+                    f.peak.to_bits(),
+                    f.peaks[0].0.to_bits(),
+                    f.peaks[0].1.to_bits(),
+                    f.peaks[1].0.to_bits(),
+                    f.peaks[1].1.to_bits(),
+                ]
+            };
+            assert_eq!(bits(w), bits(g), "hop {i}");
+            assert_eq!(w.mel.map(f32::to_bits), g.mel.map(f32::to_bits), "hop {i} mel");
+        }
+    }
+
+    fn batch_measure_all(fr: &mut Front, gate: f32) -> Vec<Frame> {
+        let count = fr.ready_hops();
+        let window = fr.batch_window(count);
+        let mut got = vec![Frame::default(); count];
+        let mut power = vec![0f32; count * BINS];
+        let mut cspec = vec![[0f32; 2]; count * BINS];
+        let mut hop = vec![0f32; count * HOP];
+        let mut sc = Scratch::new();
+        for i in 0..count {
+            got[i] = measure(fr, &mut sc, hop_window(&window, i), gate, &mut power[i * BINS..(i + 1) * BINS], &mut cspec[i * BINS..(i + 1) * BINS], &mut hop[i * HOP..(i + 1) * HOP]);
+        }
+        fr.finish_lk_flux(&mut got, &hop, &power);
+        fr.commit_batch(count);
+        got
+    }
+
+    #[test]
+    fn batch_path_continues_correctly_across_several_batches() {
+        let x: Vec<f32> = (0..48000 * 3)
+            .map(|i| {
+                let t = i as f64 / 48000.0;
+                (libm::sin(2.0 * core::f64::consts::PI * 220.0 * t) * 0.4 + libm::sin(2.0 * core::f64::consts::PI * 3000.0 * t) * 0.05) as f32
+            })
+            .collect();
+        let want = frames(&x, 48000);
+
+        let mut fr = Front::new(48000);
+        let mut got = Vec::new();
+        for chunk in x.chunks(37_000) {
+            fr.push(chunk);
+            got.extend(batch_measure_all(&mut fr, f32::NEG_INFINITY));
+        }
+        fr.finish_input();
+        got.extend(batch_measure_all(&mut fr, f32::NEG_INFINITY));
+
+        assert_eq!(want.len(), got.len());
+        for (i, (w, g)) in want.iter().zip(&got).enumerate() {
+            assert_eq!(w.f0.to_bits(), g.f0.to_bits(), "hop {i} f0");
+            assert_eq!(w.flux.to_bits(), g.flux.to_bits(), "hop {i} flux");
+            assert_eq!(w.lk.to_bits(), g.lk.to_bits(), "hop {i} lk");
+            assert_eq!(w.db.to_bits(), g.db.to_bits(), "hop {i} db");
+        }
+    }
+
+    #[test]
+    fn level_and_hop_count() {
+        let fs = frames(&sine(1000.0, 16000.0, 16000, 0.5), 16000);
+        assert_eq!(fs.len(), 100, "10 ms hops");
+        let mid = fs[50];
+        assert!((mid.db - (10.0 * libm::log10(0.125) as f32)).abs() < 0.05, "{}", mid.db);
+        assert!(!mid.zero && frames(&vec![0.0; 1600], 16000).iter().all(|f| f.zero && f.f0 == 0.0));
+    }
+
+    #[test]
+    fn yin_tracks_a_harmonic_tone() {
+        for &(f0, rate) in &[(100.0, 16000u32), (180.0, 16000), (250.0, 8000), (130.0, 48000), (320.0, 16000)] {
+            let x: Vec<f32> = (0..rate as usize)
+                .map(|i| {
+                    let t = i as f64 / rate as f64;
+                    (1..=6).map(|h| libm::sin(2.0 * core::f64::consts::PI * f0 * h as f64 * t) / h as f64).sum::<f64>() as f32 * 0.3
+                })
+                .collect();
+            let fs = frames(&x, rate);
+            let mid = &fs[30..70];
+            let ok = mid.iter().filter(|f| f.f0 > 0.0 && (f.f0 as f64 - f0).abs() / f0 < 0.01).count();
+            assert!(ok >= 38, "{f0} Hz @ {rate}: {ok}/40 frames within 1%");
+            assert!(mid.iter().all(|f| f.voicing > 0.9));
+        }
+    }
+
+    #[test]
+    fn noise_is_unvoiced_and_flat() {
+        let mut s = 12345u64;
+        let x: Vec<f32> = (0..16000)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                ((s >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0) as f32 * 0.2
+            })
+            .collect();
+        let fs = frames(&x, 16000);
+        let mid = &fs[20..80];
+        assert!(mid.iter().filter(|f| f.f0 > 0.0).count() <= 2, "noise reads as pitched");
+        let mean = mid.iter().map(|f| f.flatness).sum::<f32>() / mid.len() as f32;
+        assert!((0.48..0.66).contains(&mean), "noise flatness {mean}");
+        let tone = frames(&sine(440.0, 16000.0, 16000, 0.3), 16000);
+        assert!(tone[50].flatness < 0.15, "tone flatness {}", tone[50].flatness);
+    }
+
+    #[test]
+    fn chunking_does_not_change_a_bit() {
+        let x: Vec<f32> = (0..24000).map(|i| (libm::sin(i as f64 * 0.05) * 0.3 + libm::sin(i as f64 * 0.31) * 0.1) as f32).collect();
+        let whole = frames(&x, 44100);
+        let mut fr = Front::new(44100);
+        let mut got = Vec::new();
+        for c in x.chunks(333) {
+            fr.push(c);
+            while let Some(f) = fr.next(f32::NEG_INFINITY) {
+                got.push(f);
+            }
+        }
+        fr.finish_input();
+        while let Some(f) = fr.next(f32::NEG_INFINITY) {
+            got.push(f);
+        }
+        assert_eq!(whole.len(), got.len());
+        for (a, b) in whole.iter().zip(&got) {
+            assert_eq!((a.db.to_bits(), a.f0.to_bits(), a.flux.to_bits(), a.lk.to_bits()), (b.db.to_bits(), b.f0.to_bits(), b.flux.to_bits(), b.lk.to_bits()));
+        }
+    }
+
+    #[test]
+    fn mel_bands_are_nonzero_for_a_tone_in_band() {
+        let x = sine(500.0, RATE as f64, HOP * 8, 0.5);
+        let fr = frames(&x, RATE);
+        let f = *fr.last().unwrap();
+        let (peak_band, peak_val) = f.mel.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+        let floor = EPS.ln();
+        assert!(*peak_val > floor + 10.0, "band {peak_band} not energised: {:?}", f.mel);
+        let far_at_floor = f.mel.iter().enumerate().filter(|(i, _)| i.abs_diff(peak_band) > 2).all(|(_, v)| *v < floor + 5.0);
+        assert!(far_at_floor, "a band far from the 500 Hz peak carries energy: {:?}", f.mel);
+    }
+
+    #[test]
+    fn mel_bands_work_on_8khz_resampled_input() {
+        let x = sine(500.0, 8000.0, (8000.0 * 0.08) as usize, 0.5);
+        let fr = frames(&x, 8000);
+        let f = *fr.last().unwrap();
+        let peak_val = f.mel.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        assert!(peak_val > EPS.ln() + 10.0, "{:?}", f.mel);
+    }
+
+    #[test]
+    fn mel_is_bit_identical_across_two_runs() {
+        let x = sine(500.0, RATE as f64, HOP * 8, 0.5);
+        let a = frames(&x, RATE);
+        let b = frames(&x, RATE);
+        assert_eq!(a.len(), b.len());
+        for (fa, fb) in a.iter().zip(&b) {
+            for (ma, mb) in fa.mel.iter().zip(&fb.mel) {
+                assert_eq!(ma.to_bits(), mb.to_bits());
+            }
+        }
+    }
+}

@@ -105,3 +105,87 @@ pub fn hpss(m: &LogMel) -> Hpss {
     let share = |x: f64| if st > 0.0 { x / st } else { 0.0 };
     Hpss { perc, harm, resid, perc_share: share(sp), harm_share: share(sh), perc_spec: spec, n_mels: nm }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_median_matches_naive() {
+        fn check<const W: usize>(x: &[f32]) {
+            let mut got = vec![0f32; x.len() + 1 - W];
+            running_median::<W>(x, |i, v| got[i] = v);
+            for (i, g) in got.iter().enumerate() {
+                let mut w = x[i..i + W].to_vec();
+                w.sort_by(|a, b| a.total_cmp(b));
+                assert_eq!(*g, w[W / 2], "W={W} i={i}");
+            }
+        }
+        let mut s = 7u32;
+        let x: Vec<f32> = (0..400).map(|_| { s = s.wrapping_mul(1664525).wrapping_add(1013904223); ((s >> 8) % 50) as f32 }).collect();
+        check::<3>(&x);
+        check::<11>(&x);
+        check::<17>(&x);
+        check::<11>(&vec![1.0; 50]);
+        check::<11>(&(0..60).map(|i| i as f32).collect::<Vec<_>>());
+        check::<11>(&(0..60).map(|i| -(i as f32)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn matches_naive_definition() {
+        let (t, nm) = (90, 128);
+        let mut s = 11u32;
+        let data: Vec<f32> = (0..t * nm).map(|i| { s = s.wrapping_mul(1664525).wrapping_add(1013904223); ((s >> 8) as f32 / 16777216.0) * 3.0 + if i % nm < 6 { 2.0 } else { 0.0 } }).collect();
+        let m = LogMel { fps: 50.0, n_mels: nm, data };
+        let lin: Vec<f64> = m.data.iter().map(|v| (*v as f64).exp_m1() * 1e-3).collect();
+        let med = |v: &mut Vec<f64>| { v.sort_by(|a, b| a.total_cmp(b)); v[v.len() / 2] };
+        let (mut ep, mut tot) = (0f64, 0f64);
+        for j in 0..t {
+            for k in 0..nm {
+                let mut hv: Vec<f64> = (0..T_KERNEL as isize).map(|d| lin[reflect(j as isize + d - 5, t) * nm + k]).collect();
+                let mut pv: Vec<f64> = (0..F_KERNEL as isize).map(|d| lin[j * nm + reflect(k as isize + d - 8, nm)]).collect();
+                let (h, p, x) = (med(&mut hv), med(&mut pv), lin[j * nm + k]);
+                let mp = p * p / (p * p + 4.0 * h * h);
+                ep += (mp * x).powi(2);
+                tot += x * x;
+            }
+        }
+        let got = hpss(&m).perc_share;
+        assert!((got - ep / tot).abs() < 1e-4, "{got} vs {}", ep / tot);
+    }
+
+    #[test]
+    fn separates_tone_from_clicks() {
+        let (t, nm) = (400, 128);
+        let mut data = vec![0f32; t * nm];
+        for f in 0..t {
+            for k in 0..nm {
+                data[f * nm + k] = if k == 40 { 3.0 } else { 0.05 };
+                if f % 25 == 0 && k != 40 { data[f * nm + k] += 2.0; }
+            }
+        }
+        let h = hpss(&LogMel { fps: 50.0, n_mels: nm, data });
+        let click_rows: f32 = (0..t).filter(|f| f % 25 == 0 && *f > 10 && *f < t - 10).map(|f| h.perc[f] / (h.perc[f] + h.harm[f] + h.resid[f])).sum::<f32>() / 14.0;
+        let tone_rows: f32 = (10..390).filter(|f| f % 25 > 3 && f % 25 < 22).map(|f| h.harm[f] / (h.perc[f] + h.harm[f] + h.resid[f])).sum::<f32>() / 300.0;
+        assert!(click_rows > 0.6, "click perc fraction {click_rows}");
+        assert!(tone_rows > 0.6, "tone harm fraction {tone_rows}");
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn full() {
+        let (t, nm) = (7500usize, 128usize);
+        let mut s = 1u32;
+        let data: Vec<f32> = (0..t * nm).map(|_| { s = s.wrapping_mul(1664525).wrapping_add(1013904223); (s >> 8) as f32 / 16777216.0 * 4.0 }).collect();
+        let m = LogMel { fps: 50.0, n_mels: nm, data };
+        for _ in 0..4 {
+            let t0 = std::time::Instant::now();
+            let h = hpss(&m);
+            println!("full {:.2} ms share {}", t0.elapsed().as_secs_f64() * 1e3, h.perc_share);
+        }
+    }
+}

@@ -1,4 +1,13 @@
-<p align="center"><img src="docs/hero.svg" alt="Tonefold: hear what your voice agent's transcripts miss" width="100%"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo-light.svg" alt="Tonefold logo" width="110">
+  </picture>
+</p>
+
+<h1 align="center">Hear what your voice agent's<br>transcripts miss</h1>
+
+<p align="center">Tonefold is an open-source listening engine, written in Rust.<br>It reads a call recording and tells your LLM what the words left out.</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/tonefold"><img src="https://img.shields.io/npm/v/tonefold?color=a61e5d&label=npm" alt="npm"></a>
@@ -11,27 +20,14 @@
 <p align="center">
   <b><a href="#try-it-in-ten-seconds">Try it</a></b> ·
   <b><a href="#what-it-finds">What it finds</a></b> ·
-  <b><a href="#give-your-llm-ears">Use with your LLM</a></b> ·
+  <b><a href="#connect-your-coding-tool">Connect</a></b> ·
   <b><a href="#how-it-works">How it works</a></b> ·
   <b><a href="#how-far-to-trust-it">Accuracy</a></b>
 </p>
 
+<p align="center"><img src="docs/banner.jpg" alt="Tonefold: every sound has a shape" width="100%"></p>
+
 ---
-
-## The transcript says yes
-
-```text
-Agent:  Does that work for you?
-Caller: Yes, that works.
-```
-
-Looks like a sale. Now listen to the same call.
-
-<p align="center"><img src="docs/call.svg" alt="The caller takes 4.4 seconds to say yes, and Tonefold reports it" width="100%"></p>
-
-**Tonefold reads the recording and writes down what the transcript threw away.** Your LLM, your tests and your team get facts they can act on: how long, how often, who spoke over whom, and how sure the engine is.
-
-> No feelings are guessed. It says *"paused 4.4 s"*, never *"hesitant"*.
 
 ## Try it in ten seconds
 
@@ -73,29 +69,55 @@ tonefold assert call.wav default                     # latency, dead air, interr
 tonefold batch ./calls                               # worst calls first
 ```
 
-## Give your LLM ears
+## Connect your coding tool
 
-**Let your coding agent ask for it (MCP):**
+Add Tonefold once, then ask in plain English: *"Listen to every recording in ./calls and tell me which three to open first."*
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/claudecode.svg" alt="Claude Code" width="260"></td>
+    <td align="center"><img src="docs/codex.svg" alt="Codex" width="260"></td>
+    <td align="center"><img src="docs/antigravity.svg" alt="Antigravity" width="260"></td>
+  </tr>
+</table>
+
+**Claude Code**
 
 ```bash
 claude mcp add tonefold -- npx -y tonefold
-codex  mcp add tonefold -- npx -y tonefold
 ```
+
+**Codex**
+
+```bash
+codex mcp add tonefold -- npx -y tonefold
+```
+
+**Antigravity**
+
+```bash
+agy mcp add tonefold npx -y tonefold
+```
+
+<details>
+<summary><b>Cursor, Windsurf, Cline, Claude Desktop, or your own service</b></summary>
+
+Any MCP client takes this:
 
 ```json
 { "mcpServers": { "tonefold": { "command": "npx", "args": ["-y", "tonefold"] } } }
 ```
 
-Then ask in plain English: *"Listen to every recording in ./calls and tell me which three to open first."*
-
-**Or call it from your service:**
+Over HTTP:
 
 ```bash
 tonefold http 127.0.0.1:8090
 curl -F file=@call.wav http://127.0.0.1:8090/hear
 ```
 
-**Or paste the output** next to your transcript. It is plain text and a few hundred tokens.
+Or paste the output of `tonefold hear call.wav` next to your transcript. It is plain text, a few hundred tokens.
+
+</details>
 
 ## How it works
 
@@ -153,6 +175,8 @@ cargo build --release
 ## Credits
 
 The small music models were trained with the help of public research data: [Beat This!](https://github.com/CPJKU/beat_this) (teacher for beats), FMA, MTG-Jamendo, Ballroom, GiantSteps and SALAMI. No training audio is shipped here. Call analysis needs no neural model.
+
+<sub>Tool names and marks belong to their owners and are shown only to name what Tonefold connects to.</sub>
 
 ## Contributing
 

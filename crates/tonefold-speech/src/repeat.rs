@@ -87,3 +87,117 @@ pub fn repeat_of(current: &[Frame], prior_turns: &[(usize, &[Frame])], n_back: u
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(turn, similarity)| RepeatFact { turn, similarity, method: "mfcc-dtw" })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mel_seq(n: usize, bands: impl Fn(usize) -> [f32; MEL_BANDS]) -> Vec<Frame> {
+        (0..n)
+            .map(|i| {
+                let mut f = Frame::default();
+                f.mel = bands(i);
+                f
+            })
+            .collect()
+    }
+
+    fn fixed_pattern(i: usize) -> [f32; MEL_BANDS] {
+        let mut m = [0.0f32; MEL_BANDS];
+        m[(i / 3) % MEL_BANDS] = 1.0;
+        m
+    }
+
+    fn other_pattern(i: usize) -> [f32; MEL_BANDS] {
+        let mut m = [0.0f32; MEL_BANDS];
+        m[(i / 7 + 5) % MEL_BANDS] = 1.0;
+        m
+    }
+
+    #[test]
+    fn too_short_turn_is_not_available() {
+        let short = mel_seq(3, fixed_pattern);
+        let prior = mel_seq(50, fixed_pattern);
+        assert!(repeat_of(&short, &[(0, &prior)], 3).is_none());
+    }
+
+    #[test]
+    fn same_shape_different_duration_still_matches() {
+        let a = mel_seq(80, fixed_pattern);
+        let b: Vec<Frame> = mel_seq(80, fixed_pattern).into_iter().enumerate().filter(|(i, _)| i % 5 != 0).map(|(_, f)| f).collect();
+        let got = repeat_of(&b, &[(0, &a)], 3).unwrap();
+        assert!(got.similarity > 0.8, "{got:?}");
+    }
+
+    #[test]
+    fn same_shape_different_loudness_still_matches() {
+        let a = mel_seq(80, fixed_pattern);
+        let loud: Vec<Frame> = mel_seq(80, fixed_pattern)
+            .into_iter()
+            .map(|mut f| {
+                for v in f.mel.iter_mut() {
+                    *v += 2.0;
+                }
+                f
+            })
+            .collect();
+        let got = repeat_of(&loud, &[(0, &a)], 3).unwrap();
+        assert!(got.similarity > 0.8, "{got:?}");
+    }
+
+    #[test]
+    fn picks_the_actual_best_match_among_several_priors() {
+        let far_a = mel_seq(60, other_pattern);
+        let far_b = mel_seq(60, other_pattern);
+        let close = mel_seq(60, fixed_pattern);
+        let current = mel_seq(60, fixed_pattern);
+        let got = repeat_of(&current, &[(2, &far_a), (4, &far_b), (6, &close)], 3).unwrap();
+        assert_eq!(got.turn, 6);
+    }
+
+    fn dtw_cost_dense_reference(a: &[[f32; MEL_BANDS]], b: &[[f32; MEL_BANDS]]) -> f64 {
+        let (n, m) = (a.len(), b.len());
+        let band = ((n.max(m) as f64) * BAND_FRAC).ceil() as isize + (n as isize - m as isize).abs();
+        let idx = |i: usize, j: usize| i * (m + 1) + j;
+        let mut cost = vec![f64::INFINITY; (n + 1) * (m + 1)];
+        let mut steps = vec![0u32; (n + 1) * (m + 1)];
+        cost[idx(0, 0)] = 0.0;
+        for i in 1..=n {
+            let jlo = (i as isize - band).max(1) as usize;
+            let jhi = ((i as isize + band).max(0) as usize).min(m);
+            for j in jlo..=jhi {
+                let c = dist(&a[i - 1], &b[j - 1]);
+                let (best, steps_best) = [(cost[idx(i - 1, j)], steps[idx(i - 1, j)]), (cost[idx(i, j - 1)], steps[idx(i, j - 1)]), (cost[idx(i - 1, j - 1)], steps[idx(i - 1, j - 1)])]
+                    .into_iter()
+                    .min_by(|x, y| x.0.total_cmp(&y.0))
+                    .unwrap();
+                cost[idx(i, j)] = c + best;
+                steps[idx(i, j)] = steps_best + 1;
+            }
+        }
+        let total_steps = steps[idx(n, m)].max(1) as f64;
+        cost[idx(n, m)] / total_steps
+    }
+
+    #[test]
+    fn banded_rolling_dtw_matches_the_dense_reference() {
+        let cases: [(usize, usize, fn(usize) -> [f32; MEL_BANDS]); 4] =
+            [(80, 80, fixed_pattern as fn(usize) -> _), (80, 64, fixed_pattern), (60, 60, other_pattern), (50, 90, fixed_pattern)];
+        for (na, nb, pat) in cases {
+            let a = level_normalised(&mel_seq(na, pat));
+            let b = level_normalised(&mel_seq(nb, |i| if i % 2 == 0 { pat(i) } else { other_pattern(i) }));
+            let want = dtw_cost_dense_reference(&a, &b);
+            let got = dtw_cost(&a, &b);
+            assert!((want - got).abs() < 1e-9, "na={na} nb={nb}: dense {want} vs banded {got}");
+        }
+    }
+
+    #[test]
+    fn different_content_similar_length_scores_lower_than_a_genuine_repeat() {
+        let a = mel_seq(80, fixed_pattern);
+        let different = mel_seq(80, other_pattern);
+        let repeat = repeat_of(&mel_seq(80, fixed_pattern), &[(0, &a)], 3).unwrap();
+        let not_repeat = repeat_of(&different, &[(0, &a)], 3).unwrap();
+        assert!(repeat.similarity > not_repeat.similarity, "{repeat:?} vs {not_repeat:?}");
+    }
+}

@@ -121,3 +121,37 @@ impl Index {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idx() -> Index {
+        let data: Vec<f32> = (0..200).map(|i| ((i * 37 + 11) % 101) as f32).collect();
+        Index::new(vec![Column { name: "x".into(), data }])
+    }
+
+    #[test]
+    fn range_queries_match_brute_force() {
+        let ix = idx();
+        let d = ix.values("x").unwrap().to_vec();
+        for (a, b) in [(0, 200), (5, 6), (17, 130), (100, 101), (0, 1)] {
+            let s = &d[a..b];
+            let mean = s.iter().map(|v| *v as f64).sum::<f64>() / s.len() as f64;
+            assert!((ix.mean("x", a, b).unwrap() - mean).abs() < 1e-9);
+            let var = s.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / s.len() as f64;
+            assert!((ix.std("x", a, b).unwrap() - var.sqrt()).abs() < 1e-6);
+            let mx = (a..b).max_by(|&i, &j| d[i].total_cmp(&d[j]).then(j.cmp(&i))).unwrap();
+            let mn = (a..b).min_by(|&i, &j| d[i].total_cmp(&d[j]).then(i.cmp(&j))).unwrap();
+            assert_eq!(d[ix.argmax("x", a, b).unwrap()], d[mx]);
+            assert_eq!(d[ix.argmin("x", a, b).unwrap()], d[mn]);
+        }
+    }
+
+    #[test]
+    fn zoom_and_pyramid_are_bounded() {
+        let ix = idx();
+        assert_eq!(ix.zoom(&["x"], 10, 18).len(), 8);
+        assert_eq!(ix.pyramid("x", 64).len(), 64);
+    }
+}

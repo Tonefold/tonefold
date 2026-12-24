@@ -208,3 +208,87 @@ exact: pause, latency, level, dead air, line measurements. estimates: pace, pitc
 pub fn stage_name(s: Stage) -> &'static str {
     s.name()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{stream::analyze_planes, synth::*, types::Config};
+
+    #[test]
+    fn lines_match_the_documented_shape() {
+        let says = [
+            Say { ch: 1, t0: 1.0, voice: Voice::high(), utt: Utt::speech(2.5) },
+            Say { ch: 0, t0: 4.2, voice: Voice::low(), utt: Utt::speech(2.0) },
+            Say { ch: 1, t0: 7.0, voice: Voice::high(), utt: Utt::speech(6.0) },
+            Say { ch: 0, t0: 9.0, voice: Voice::low(), utt: Utt::backchannel(0.4) },
+            Say { ch: 0, t0: 11.5, voice: Voice::low(), utt: Utt::speech(3.0) },
+        ];
+        let c = build_call(16000, 16.0, 2, &says, Some(-62.0), 33);
+        let a = analyze_planes(&c.planes, Config::call(16000));
+        let pack = crate::default_pack::load();
+        let text = transcript(&a, Lines::CallerOnly, &pack);
+        let first = text.lines().nth(1).unwrap();
+        assert!(first.starts_with("[acoustic t2 caller] pause 0.7"), "{text}");
+        assert!(turn_line_for_test().contains("started over the agent"));
+        assert!(first.contains("| overlap 0") && first.contains("| conf ") && first.contains("baseline warming"), "{first}");
+        assert!(text.contains("backchannel (0.4s) during agent turn (not an interruption)"), "{text}");
+        assert!(text.contains("interruption by caller"), "{text}");
+        assert!(text.contains("line: caller good; agent good"), "{text}");
+        assert!(!text.contains("[acoustic t1 agent]"), "caller-only hides agent lines");
+        assert!(transcript(&a, Lines::All, &pack).contains("[acoustic t1 agent]"));
+        for l in text.lines().filter(|l| l.starts_with("[acoustic")) {
+            assert!(l.len() < 170, "{l}");
+        }
+    }
+
+    fn turn_line_for_test() -> String {
+        use tonefold_core::reading::{Confidence, Reading};
+        let m = |id, v: f64| crate::types::Metric { reading: Reading::exact(id, v, "s"), vs_base: None };
+        let t = TurnOut {
+            index: 1,
+            ch: 0,
+            role: Role::Caller,
+            t0: 3.0,
+            t1: 4.0,
+            speech_s: 1.0,
+            gap_s: Some(-0.4),
+            after: Some(0),
+            metrics: vec![m("pause", 0.0)],
+            overlaps: 1,
+            overlapped: 0,
+            backchannels: 0,
+            confidence: Confidence::NotAvailable,
+            lang: None,
+            code_switch: false,
+            stt_trust: Confidence::High,
+            baseline_ready: false,
+            latency: None,
+            surprise: None,
+            repeat_of: None,
+        };
+        turn_line(&t)
+    }
+
+    #[test]
+    fn a_repeated_caller_line_gets_its_own_text_line() {
+        let says = [
+            Say { ch: 1, t0: 0.5, voice: Voice::high(), utt: Utt::speech(1.5) },
+            Say { ch: 0, t0: 3.0, voice: Voice::low(), utt: Utt::speech(2.5) },
+            Say { ch: 1, t0: 6.5, voice: Voice::high(), utt: Utt::speech(1.5) },
+            Say { ch: 0, t0: 9.0, voice: Voice::low(), utt: Utt::speech(2.5) },
+        ];
+        let c = build_call(16000, 12.0, 2, &says, Some(-62.0), 11);
+        let a = analyze_planes(&c.planes, Config::call(16000));
+        let pack = crate::default_pack::load();
+        let text = transcript(&a, Lines::CallerOnly, &pack);
+        assert!(text.contains("[repeat t4 caller]"), "{text}");
+        assert!(text.contains("resembles t2"), "{text}");
+    }
+
+    #[test]
+    fn glossary_carries_the_guardrail() {
+        let g = glossary();
+        assert!(g.contains("not emotions") && g.contains("baseline warming") && g.contains("backchannels -> keep talking"));
+        assert!(tonefold_core::guardrail::check_text(&g).iter().all(|f| f.kind == tonefold_core::guardrail::FindingKind::EmotionTalk), "the glossary may talk about emotions only to forbid them");
+    }
+}

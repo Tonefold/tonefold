@@ -42,3 +42,6 @@ pub fn analyze_chroma(chroma: Chroma, beats_s: &[f64], bar_starts: &[usize]) -> 
     let harmonic_rhythm = harmonic_rhythm(&chords, beat_chroma.len(), bpb);
     Harmony { chroma, beat_chroma, key, chords, beats_per_bar: bpb, harmonic_rhythm }
 }
+
+#[cfg(test)]
+mod tests;

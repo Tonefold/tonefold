@@ -65,3 +65,15 @@ pub fn attack(h: &Hpss, d: &Drums, clock: &Clock) -> Attack {
     v.sort_by(|a, b| a.total_cmp(b));
     Attack { ms: (!v.is_empty()).then(|| v[v.len() / 2]), n: v.len(), source: if clock.native.is_some() { "native" } else { "rate_b" }, resolution_ms: if clock.native.is_some() { 1.0 } else { 1000.0 / fps } }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_ramp_not_floor() {
+        let env: Vec<f64> = (0..100).map(|i| if i < 40 { 0.02 * (i as f64 * 0.7).sin().abs() } else if i < 50 { 0.02 + (i - 40) as f64 * 0.098 } else { 1.0 - (i - 50) as f64 * 0.01 }).collect();
+        let t = rise_time(&env, 1.0).unwrap();
+        assert!((t - 10.0).abs() < 2.5, "rise {t}");
+    }
+}

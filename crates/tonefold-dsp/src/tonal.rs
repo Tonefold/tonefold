@@ -162,3 +162,35 @@ pub fn analyze(planes: &[Vec<f32>], fs: u32) -> Tonal {
         frames_total: total_frames,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(n: usize) -> Vec<f32> {
+        let mut s = 0xDEAD_BEEFu32;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((s >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.5
+            })
+            .collect()
+    }
+
+    #[test]
+    fn white_noise_is_flat() {
+        let t = analyze(&[noise(48000 * 10)], 48000);
+        assert!(t.tilt_db_oct.abs() < 0.5, "tilt {}", t.tilt_db_oct);
+        assert!((t.brightness_hz - 12000.0).abs() < 800.0, "centroid {}", t.brightness_hz);
+        assert!(t.noisiness > 0.6, "flatness {}", t.noisiness);
+    }
+
+    #[test]
+    fn sine_sits_in_low_mid() {
+        let x: Vec<f32> = (0..48000 * 5).map(|n| (0.3 * libm::sin(2.0 * core::f64::consts::PI * 1000.0 * n as f64 / 48000.0)) as f32).collect();
+        let t = analyze(&[x], 48000);
+        assert!(t.bands_db[2] > -0.5, "{:?}", t.bands_db);
+        assert!((t.brightness_hz - 1000.0).abs() < 60.0, "centroid {}", t.brightness_hz);
+        assert!(t.noisiness < 0.2, "flatness {}", t.noisiness);
+    }
+}

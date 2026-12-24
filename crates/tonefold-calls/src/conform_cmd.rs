@@ -66,3 +66,88 @@ pub fn report_json(reports: &[TagReport]) -> Json {
         ),
     ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonefold_speech::synth::{render, Contour, Utt, Voice};
+
+    fn write_wav(path: &std::path::Path, samples: &[f32], rate: u32) {
+        let data_len = samples.len() * 2;
+        let mut buf = Vec::with_capacity(44 + data_len);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+        buf.extend_from_slice(b"WAVEfmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&rate.to_le_bytes());
+        buf.extend_from_slice(&(rate * 2).to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&(data_len as u32).to_le_bytes());
+        for &s in samples {
+            buf.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+        }
+        std::fs::write(path, buf).unwrap();
+    }
+
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("tonefold-conform-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self, name: &str) -> std::path::PathBuf {
+            self.0.join(name)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_prompt(dir: &Scratch, script_body: &str, utt: Utt, seed: u64) -> (String, String, String) {
+        let script_path = dir.path("script.txt");
+        std::fs::write(&script_path, script_body).unwrap();
+        let baseline_path = dir.path("baseline.wav");
+        write_wav(&baseline_path, &render(&Voice::high(), &Utt::speech(2.0), 16_000, seed), 16_000);
+        let audio_path = dir.path("render.wav");
+        write_wav(&audio_path, &render(&Voice::high(), &utt, 16_000, seed), 16_000);
+        (script_path.to_string_lossy().into_owned(), audio_path.to_string_lossy().into_owned(), baseline_path.to_string_lossy().into_owned())
+    }
+
+    fn tired_utt() -> Utt {
+        Utt { dur: 2.0, syl_rate: 2.6, contour: Contour::Wave(0.8, 0.6), level_db: 0.0 }
+    }
+
+    #[test]
+    fn single_conform_reports_measured_values_per_tag() {
+        let dir = Scratch::new("single");
+        let (script, audio, voice_baseline) = write_prompt(&dir, "[tired] a slow flat line", tired_utt(), 11);
+        let (reports, passed) = run(&ConformArgs { script, audio, voice_baseline, word_timings: None, pack: None }).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].measured.iter().any(|(k, _)| k == "pace_delta_pct"), "{:?}", reports[0].measured);
+        assert!(passed, "{:?}", reports[0]);
+    }
+
+    #[test]
+    fn batch_exits_nonzero_if_any_prompt_fails() {
+        let ok1 = Scratch::new("ok1");
+        let ok2 = Scratch::new("ok2");
+        let bad = Scratch::new("bad");
+        let (s1, a1, b1) = write_prompt(&ok1, "[tired] a slow flat line", tired_utt(), 1);
+        let (s2, a2, b2) = write_prompt(&ok2, "[tired] another slow flat line", tired_utt(), 2);
+        let (s3, a3, b3) = write_prompt(&bad, "[shouts] this should fail", Utt::speech(2.0), 3);
+        let results: Vec<bool> = [(s1, a1, b1), (s2, a2, b2), (s3, a3, b3)]
+            .into_iter()
+            .map(|(script, audio, voice_baseline)| run(&ConformArgs { script, audio, voice_baseline, word_timings: None, pack: None }).unwrap().1)
+            .collect();
+        let all_passed = results.iter().all(|&p| p);
+        assert!(!all_passed, "the batch must report failure when any one prompt fails: {results:?}");
+        assert!(results[0] && results[1], "the two tired prompts should each pass on their own: {results:?}");
+    }
+}

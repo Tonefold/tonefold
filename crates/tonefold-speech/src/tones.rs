@@ -123,3 +123,68 @@ impl Default for ToneDetector {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::Front;
+    use std::f64::consts::PI;
+
+    fn detect(x: &[f32], rate: u32) -> Vec<ToneSeg> {
+        let mut fr = Front::new(rate);
+        fr.push(x);
+        fr.finish_input();
+        let mut d = ToneDetector::new();
+        let mut out = Vec::new();
+        let mut h = 0;
+        while let Some(f) = fr.next(f32::NEG_INFINITY) {
+            out.extend(d.step(h, &f));
+            h += 1;
+        }
+        out.extend(d.flush());
+        out
+    }
+
+    fn tone(x: &mut [f32], rate: u32, t0: f64, t1: f64, freqs: &[f64], amp: f32) {
+        for i in (t0 * rate as f64) as usize..((t1 * rate as f64) as usize).min(x.len()) {
+            let t = i as f64 / rate as f64;
+            x[i] += amp * freqs.iter().map(|&f| libm::sin(2.0 * PI * f * t)).sum::<f64>() as f32 / freqs.len() as f32;
+        }
+    }
+
+    #[test]
+    fn dtmf_digits_are_decoded_with_times() {
+        let rate = 8000;
+        let mut x = vec![0f32; rate as usize * 4];
+        let digits = [('5', 770.0, 1336.0), ('#', 941.0, 1477.0), ('1', 697.0, 1209.0), ('D', 941.0, 1633.0)];
+        for (i, &(_, lo, hi)) in digits.iter().enumerate() {
+            let t0 = 0.5 + i as f64 * 0.7;
+            tone(&mut x, rate, t0, t0 + 0.12, &[lo, hi], 0.4);
+        }
+        let got = detect(&x, rate);
+        let ds: String = got.iter().filter_map(|t| if let ToneKind::Dtmf(c) = t.kind { Some(c) } else { None }).collect();
+        assert_eq!(ds, "5#1D", "{got:?}");
+        for (i, t) in got.iter().enumerate() {
+            let t0 = 0.5 + i as f64 * 0.7;
+            assert!((t.t0 - t0).abs() < 0.04 && (t.t1 - (t0 + 0.12)).abs() < 0.04, "digit {i}: {t:?}");
+        }
+    }
+
+    #[test]
+    fn beep_and_ringback_pair_and_speech_is_no_tone() {
+        let rate = 16000;
+        let mut x = vec![0f32; rate as usize * 6];
+        tone(&mut x, rate, 1.0, 1.4, &[1000.0], 0.3);
+        tone(&mut x, rate, 3.0, 4.5, &[440.0, 480.0], 0.3);
+        let got = detect(&x, rate);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(matches!(got[0].kind, ToneKind::Single(f) if (f - 1000.0).abs() < 10.0) && (got[0].t0 - 1.0).abs() < 0.05 && (got[0].t1 - 1.4).abs() < 0.05);
+        assert!(matches!(got[1].kind, ToneKind::Close(c) if (c - 460.0).abs() < 30.0), "{:?}", got[1]);
+        assert!((got[1].t0 - 3.0).abs() < 0.06 && (got[1].t1 - 4.5).abs() < 0.06, "{:?}", got[1]);
+        let mut y = vec![0f32; rate as usize * 2];
+        tone(&mut y, rate, 0.3, 1.2, &[350.0, 440.0], 0.3);
+        assert!(matches!(detect(&y, rate)[0].kind, ToneKind::Pair(a, b) if (a - 350.0).abs() < 12.0 && (b - 440.0).abs() < 12.0), "{:?}", detect(&y, rate));
+        let c = crate::synth::build_call(16000, 6.0, 1, &[crate::synth::Say { ch: 0, t0: 0.5, voice: crate::synth::Voice::high(), utt: crate::synth::Utt::speech(5.0) }], None, 9);
+        assert!(detect(&c.planes[0], 16000).is_empty(), "{:?}", detect(&c.planes[0], 16000));
+    }
+}

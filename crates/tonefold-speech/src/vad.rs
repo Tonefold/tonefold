@@ -130,3 +130,77 @@ impl Default for Vad {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::{Front, HOP_S};
+    use crate::synth::*;
+
+    pub(crate) fn segments(x: &[f32], rate: u32) -> Vec<(f64, f64)> {
+        let mut fr = Front::new(rate);
+        fr.push(x);
+        fr.finish_input();
+        let mut vad = Vad::new();
+        let mut out = Vec::new();
+        let mut h = 0u64;
+        while let Some(f) = fr.next(f32::NEG_INFINITY) {
+            if let Some((a, b)) = vad.step(h, &f, false) {
+                out.push((a as f64 * HOP_S, b as f64 * HOP_S));
+            }
+            h += 1;
+        }
+        if let Some((a, b)) = vad.flush() {
+            out.push((a as f64 * HOP_S, b as f64 * HOP_S));
+        }
+        out
+    }
+
+    fn say(ch: usize, t0: f32, dur: f32) -> Say {
+        Say { ch, t0, voice: Voice::low(), utt: Utt::speech(dur) }
+    }
+
+    fn check(segs: &[(f64, f64)], truth: &[(f32, f32)], tol: f64, what: &str) {
+        assert_eq!(segs.len(), truth.len(), "{what}: {segs:?} vs {truth:?}");
+        for (s, t) in segs.iter().zip(truth) {
+            assert!((s.0 - t.0 as f64).abs() <= tol && (s.1 - t.1 as f64).abs() <= tol + 0.05, "{what}: got {s:?}, want {t:?}");
+        }
+    }
+
+    #[test]
+    fn finds_segments_clean_noisy_and_on_a_phone_line() {
+        let truth = [(1.0f32, 3.0f32), (5.0, 6.2), (8.0, 11.0)];
+        let says: Vec<Say> = truth.iter().map(|&(a, b)| say(0, a, b - a)).collect();
+        let clean = build_call(16000, 12.0, 1, &says, None, 1);
+        check(&segments(&clean.planes[0], 16000), &truth, 0.05, "clean");
+        let noisy = build_call(16000, 12.0, 1, &says, Some(-50.0), 2);
+        check(&segments(&noisy.planes[0], 16000), &truth, 0.08, "noisy");
+        let phone = telephony(&clean.planes[0], 16000);
+        check(&segments(&phone, 8000), &truth, 0.08, "phone");
+    }
+
+    #[test]
+    fn short_quiet_backchannel_is_found_and_a_tone_is_not_speech() {
+        let says = [say(0, 1.0, 2.0), Say { ch: 0, t0: 5.0, voice: Voice::high(), utt: Utt::backchannel(0.4) }];
+        let c = build_call(16000, 8.0, 1, &says, Some(-62.0), 4);
+        check(&segments(&c.planes[0], 16000), &[(1.0, 3.0), (5.0, 5.4)], 0.08, "backchannel");
+        let mut x = vec![0f32; 16000 * 6];
+        for i in 16000..16000 * 3 {
+            x[i] = 0.1 * libm::sin(2.0 * std::f64::consts::PI * 425.0 * i as f64 / 16000.0) as f32;
+        }
+        for i in 16000 * 4..16000 * 4 + 1600 {
+            let t = i as f64 / 16000.0;
+            x[i] = 0.1 * (libm::sin(2.0 * std::f64::consts::PI * 770.0 * t) + libm::sin(2.0 * std::f64::consts::PI * 1336.0 * t)) as f32;
+        }
+        assert!(segments(&x, 16000).is_empty(), "{:?}", segments(&x, 16000));
+    }
+
+    #[test]
+    fn digital_silence_and_chunking() {
+        assert!(segments(&vec![0.0; 32000], 16000).is_empty());
+        let c = build_call(16000, 4.0, 1, &[say(0, 0.0, 1.5)], Some(-60.0), 5);
+        let s = segments(&c.planes[0], 16000);
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert!(s[0].0 < 0.06 && (s[0].1 - 1.5).abs() < 0.08, "{s:?}");
+    }
+}

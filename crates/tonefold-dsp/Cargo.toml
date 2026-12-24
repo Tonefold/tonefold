@@ -8,3 +8,7 @@ license.workspace = true
 [dependencies]
 libm = "0.2"
 tonefold-fft = { path = "../tonefold-fft" }
+
+[dev-dependencies]
+ebur128 = "0.1"
+tonefold-decode = { path = "../tonefold-decode" }

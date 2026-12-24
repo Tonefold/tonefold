@@ -49,3 +49,17 @@ pub fn record(name: &str, base_unix_ns: u64, t_s: f64, attrs: &[Attr]) -> Json {
         ("attributes", Json::Arr(all.iter().map(|a| Json::obj([("key", Json::str(a.key.clone())), ("value", any(&a.value))])).collect())),
     ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn otlp_shape_and_timestamp() {
+        let j = record("tonefold.turn", 1_000_000_000, 1.5, &[Attr::n("tonefold.turn.pause_s", 1.7), Attr::i("tonefold.turn.index", 6), Attr::b("x", true)]);
+        let s = j.to_string();
+        assert!(s.starts_with(r#"{"timeUnixNano":"2500000000","severityText":"INFO","body":{"stringValue":"tonefold.turn"}"#), "{s}");
+        assert!(s.contains(r#"{"key":"tonefold.schema","value":{"stringValue":"tonefold.speech/1"}}"#));
+        assert!(s.contains(r#"{"key":"tonefold.turn.index","value":{"intValue":"6"}}"#));
+        assert_eq!(Json::parse(&s).unwrap(), j);
+    }
+}

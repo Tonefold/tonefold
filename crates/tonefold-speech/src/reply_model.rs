@@ -82,3 +82,24 @@ pub fn classify(text: &str) -> Option<(&'static str, f32)> {
     let (best, p) = exps.iter().enumerate().fold((0, 0.0f32), |a, (i, e)| if *e > a.1 { (i, *e) } else { a });
     Some((KINDS[best], p / sum))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_reads_the_same_features_as_the_trainer() {
+        let probes: serde_like::Probes = serde_like::load(include_str!("../model/reply_model.probes.json"));
+        for (text, kind) in probes.0 {
+            assert_eq!(classify(&text).map(|c| c.0), Some(kind.as_str()), "{text}");
+        }
+    }
+
+    mod serde_like {
+        pub struct Probes(pub Vec<(String, String)>);
+        pub fn load(s: &str) -> Probes {
+            let j = tonefold_core::json::Json::parse(s).unwrap();
+            Probes(j.get("probes").and_then(|p| p.as_arr()).unwrap().iter().map(|p| (p.get("text").unwrap().as_str().unwrap().to_string(), p.get("pred").unwrap().as_str().unwrap().to_string())).collect())
+        }
+    }
+}

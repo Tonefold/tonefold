@@ -272,3 +272,53 @@ pub fn to_json(a: &CallAnalysis) -> Json {
         ),
     ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{stream::analyze_planes, synth::*, types::Config};
+
+    #[test]
+    fn json_and_otel_round_trip_and_stay_small() {
+        let says = [
+            Say { ch: 1, t0: 1.0, voice: Voice::high(), utt: Utt::speech(2.0) },
+            Say { ch: 0, t0: 4.0, voice: Voice::low(), utt: Utt::speech(2.0) },
+            Say { ch: 1, t0: 7.0, voice: Voice::high(), utt: Utt::speech(2.0) },
+        ];
+        let c = build_call(16000, 12.0, 2, &says, Some(-62.0), 5);
+        let a = analyze_planes(&c.planes, Config::call(16000));
+        let j = to_json(&a);
+        assert_eq!(Json::parse(&j.to_string()).unwrap(), j);
+        assert_eq!(j.get("schema").unwrap().as_str(), Some("tonefold.speech/1"));
+        let recs = otel_records(&a, 1_700_000_000_000_000_000);
+        assert_eq!(recs.len(), a.turns.len() + a.overlaps.len() + a.dead_air.len());
+        let first = recs[0].to_string();
+        assert!(first.contains(r#""stringValue":"tonefold.turn""#) && first.contains("tonefold.turn.role"), "{first}");
+        let per_turn = a.turns.iter().map(|t| Json::Arr(turn_attrs(t).iter().map(|x| Json::str(x.key.clone())).collect()).to_string().len()).max().unwrap();
+        assert!(per_turn < 1024, "{per_turn}");
+    }
+
+    #[test]
+    fn repeat_fact_appears_in_json_when_present() {
+        let says = [
+            Say { ch: 1, t0: 0.5, voice: Voice::high(), utt: Utt::speech(1.5) },
+            Say { ch: 0, t0: 3.0, voice: Voice::low(), utt: Utt::speech(2.5) },
+            Say { ch: 1, t0: 6.5, voice: Voice::high(), utt: Utt::speech(1.5) },
+            Say { ch: 0, t0: 9.0, voice: Voice::low(), utt: Utt::speech(2.5) },
+        ];
+        let c = build_call(16000, 12.0, 2, &says, Some(-62.0), 11);
+        let a = analyze_planes(&c.planes, Config::call(16000));
+        let caller_with_repeat = a.turns.iter().find(|t| t.repeat_of.is_some()).expect("the second caller line should match the first");
+        let j = to_json(&a);
+        let turns = j.get("turns").and_then(Json::as_arr).unwrap();
+        let tj = &turns[caller_with_repeat.index];
+        let rj = tj.get("repeat_of").expect("repeat_of key present");
+        assert_eq!(rj.get("turn").and_then(Json::as_f64), Some(caller_with_repeat.repeat_of.as_ref().unwrap().turn as f64 + 1.0));
+        assert_eq!(rj.get("method").and_then(Json::as_str), Some("mfcc-dtw"));
+        assert!(rj.get("similarity").and_then(Json::as_f64).is_some());
+
+        if let Some(none_turn) = a.turns.iter().find(|t| t.role == tonefold_core::compliance::Role::Caller && t.repeat_of.is_none()) {
+            assert_eq!(turns[none_turn.index].get("repeat_of"), Some(&Json::Null));
+        }
+    }
+}

@@ -44,3 +44,20 @@ impl<V> Cache<V> {
         self.len() == 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hit_miss_and_eviction() {
+        let c: Cache<u32> = Cache::new(2);
+        assert!(!c.get_or_try_insert::<()>(1, || Ok(10)).unwrap().1);
+        assert_eq!(c.get_or_try_insert::<()>(1, || Ok(99)).unwrap(), (Arc::new(10), true));
+        c.get_or_try_insert::<()>(2, || Ok(20)).unwrap();
+        c.get_or_try_insert::<()>(3, || Ok(30)).unwrap();
+        assert!(c.get(1).is_none(), "oldest evicted");
+        assert_eq!(c.len(), 2);
+        assert!(c.get_or_try_insert(4, || Err("boom")).is_err());
+        assert_eq!(c.len(), 2, "a failed make stores nothing");
+    }
+}

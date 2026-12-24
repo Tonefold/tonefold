@@ -409,3 +409,20 @@ pub fn pick(l: &Logits, fps: f64) -> (Vec<f64>, Vec<usize>) {
     idx.dedup();
     (beats.iter().map(|&b| b as f64 / fps).collect(), idx)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elu_accuracy() {
+        let mut worst = 0f64;
+        let mut x = -20.0f32;
+        while x < 5.0 {
+            let exact = if x > 0.0 { x as f64 } else { libm::expm1(x as f64) };
+            worst = worst.max((elu(x) as f64 - exact).abs() / exact.abs().max(1e-3));
+            x += 0.00137;
+        }
+        assert!(worst < 2e-6, "worst relative error {worst}");
+    }
+}

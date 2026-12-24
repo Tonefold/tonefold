@@ -11,3 +11,6 @@ tonefold-core = { path = "../tonefold-core" }
 tonefold-fft = { path = "../tonefold-fft" }
 tonefold-dsp = { path = "../tonefold-dsp" }
 tonefold-pack = { path = "../tonefold-pack" }
+
+[dev-dependencies]
+tonefold-decode = { path = "../tonefold-decode" }

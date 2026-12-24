@@ -66,3 +66,30 @@ impl TruePeak {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tp_db(x: &[f32]) -> f64 {
+        let mut out = [0f32; 1];
+        TruePeak::new().plane_peaks(x, x.len(), 0, 1.0, true, &mut out);
+        20.0 * libm::log10(out[0] as f64)
+    }
+
+    #[test]
+    fn quarter_fs_sine() {
+        let x: Vec<f32> = (0..4000).map(|n| libm::sin(core::f64::consts::PI / 2.0 * n as f64 + core::f64::consts::PI / 4.0) as f32).collect();
+        let sample_db = 20.0 * libm::log10(0.7071);
+        assert!((sample_db + 3.01).abs() < 0.01);
+        assert!(tp_db(&x).abs() < 0.2, "got {}", tp_db(&x));
+    }
+
+    #[test]
+    fn near_nyquist_sine() {
+        for (f, ph) in [(0.45, 0.3), (0.49, 1.1), (0.48, 2.0)] {
+            let x: Vec<f32> = (0..8000).map(|n| libm::sin(2.0 * core::f64::consts::PI * f * n as f64 + ph) as f32).collect();
+            assert!(tp_db(&x).abs() < 0.2, "f={f}: {}", tp_db(&x));
+        }
+    }
+}

@@ -126,3 +126,67 @@ pub fn median_of(v: &[f64], n: usize, min: usize) -> Option<f64> {
     s.sort_by(|a, b| a.total_cmp(b));
     Some(if s.len() % 2 == 1 { s[s.len() / 2] } else { 0.5 * (s[s.len() / 2 - 1] + s[s.len() / 2]) })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::Front;
+    use crate::synth::*;
+
+    fn frames_of(x: &[f32], rate: u32) -> Vec<Frame> {
+        let mut fr = Front::new(rate);
+        fr.push(x);
+        fr.finish_input();
+        std::iter::from_fn(|| fr.next(f32::NEG_INFINITY)).collect()
+    }
+
+    fn measure(voice: Voice, utt: Utt, seed: u64) -> RawTurn {
+        let x = render(&voice, &utt, 16000, seed);
+        let f = frames_of(&x, 16000);
+        let nf = vec![-80.0f32; f.len()];
+        let end = f.len() as u64;
+        raw(&f, &nf, &[(0, end)], end)
+    }
+
+    #[test]
+    fn pace_follows_the_syllable_rate() {
+        for &rate in &[3.0f32, 4.0, 5.0, 6.5] {
+            let r = measure(Voice::low(), Utt { dur: 4.0, syl_rate: rate, contour: Contour::Flat, level_db: 0.0 }, 11);
+            let got = r.syl_rate.unwrap();
+            assert!((got - rate as f64).abs() / rate as f64 <= 0.15, "true {rate} syl/s, measured {got} ({} nuclei in {} s)", r.nuclei, r.speech_s);
+        }
+        let a = measure(Voice::high(), Utt { dur: 4.0, syl_rate: 5.0, ..Utt::speech(4.0) }, 3).syl_rate.unwrap();
+        let b = measure(Voice::high(), Utt { dur: 4.0, syl_rate: 3.2, ..Utt::speech(4.0) }, 3).syl_rate.unwrap();
+        assert!((b / a - 3.2 / 5.0).abs() < 0.12, "ratio {}", b / a);
+    }
+
+    #[test]
+    fn pitch_range_median_and_slope() {
+        let flat = measure(Voice::low(), Utt { dur: 3.0, syl_rate: 4.0, contour: Contour::Flat, level_db: 0.0 }, 1);
+        assert!(flat.range_st.unwrap() < 1.0, "flat range {:?}", flat.range_st);
+        assert!((flat.f0_median_hz.unwrap() - 115.0).abs() < 3.0);
+        let wide = measure(Voice::low(), Utt { dur: 3.0, syl_rate: 4.0, contour: Contour::Wave(8.0, 0.7), level_db: 0.0 }, 1);
+        assert!((wide.range_st.unwrap() - 8.0 * 0.8).abs() < 2.0, "8 st wave measured range {:?}", wide.range_st);
+        let fall = measure(Voice::high(), Utt { dur: 2.0, syl_rate: 4.0, contour: Contour::Slide(-6.0), level_db: 0.0 }, 2);
+        let rise = measure(Voice::high(), Utt { dur: 2.0, syl_rate: 4.0, contour: Contour::Slide(6.0), level_db: 0.0 }, 2);
+        assert!((fall.end_slope_st_s.unwrap() + 3.0).abs() < 1.2, "true -3 st/s, got {:?}", fall.end_slope_st_s);
+        assert!((rise.end_slope_st_s.unwrap() - 3.0).abs() < 1.2, "true +3 st/s, got {:?}", rise.end_slope_st_s);
+    }
+
+    #[test]
+    fn level_tracks_gain_and_short_speech_is_not_measured() {
+        let a = measure(Voice::low(), Utt::speech(2.0), 5);
+        let b = measure(Voice::low(), Utt { level_db: -6.0, ..Utt::speech(2.0) }, 5);
+        assert!((a.level_lufs - b.level_lufs - 6.0).abs() < 0.3, "{} vs {}", a.level_lufs, b.level_lufs);
+        let s = measure(Voice::low(), Utt::backchannel(0.3), 6);
+        assert!(s.syl_rate.is_none(), "0.3 s of speech has no pace");
+        assert!(a.hnr_db.unwrap() > 10.0);
+    }
+
+    #[test]
+    fn median_needs_enough_history() {
+        assert_eq!(median_of(&[1.0, 5.0], 20, 3), None);
+        assert_eq!(median_of(&[1.0, 5.0, 3.0], 20, 3), Some(3.0));
+        assert_eq!(median_of(&[9.0, 1.0, 2.0, 3.0, 4.0], 3, 3), Some(3.0));
+    }
+}

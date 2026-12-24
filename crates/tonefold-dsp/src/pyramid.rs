@@ -185,3 +185,29 @@ pub fn log_mel_beat_this(x: &[f32], fs_b: f64) -> LogMel {
     });
     LogMel { fps: fs_b / hop as f64, n_mels: MELS, data: parts.concat() }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beat_this_mel_frame_count() {
+        let x = vec![0.1f32; 22050 * 3 + 100];
+        assert_eq!(log_mel_beat_this(&x, 22050.0).frames(), x.len() / 441 + 1);
+    }
+
+    #[test]
+    fn mel_scale_roundtrip_and_slaney_points() {
+        assert!((hz_to_mel(1000.0) - 15.0).abs() < 1e-9);
+        assert!((mel_to_hz(hz_to_mel(5000.0)) - 5000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn halfband_gain() {
+        let fs = 44100.0;
+        let tone = |f: f64| -> Vec<f32> { (0..20000).map(|n| libm::sin(2.0 * core::f64::consts::PI * f * n as f64 / fs) as f32).collect() };
+        let rms = |v: &[f32]| libm::sqrt(v[2000..v.len() - 2000].iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / (v.len() - 4000) as f64);
+        assert!((rms(&decimate2(&tone(1000.0))) - 0.7071).abs() < 0.01);
+        assert!(rms(&decimate2(&tone(15000.0))) < 0.01);
+    }
+}

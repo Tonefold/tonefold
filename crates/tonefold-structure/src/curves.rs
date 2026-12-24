@@ -115,3 +115,43 @@ pub fn build(g: &Grid, fs: &FrameSeries, loud: &crate::grid::Loud, onset: &[f32]
 pub fn loud_per_unit(g: &Grid, loud: &crate::grid::Loud) -> Vec<f32> {
     (0..g.len()).map(|k| loud.median(g.start(k), g.end(k))).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::Loud;
+
+    #[test]
+    fn mel_centres_are_ascending_and_in_range() {
+        let c = mel_centres(128);
+        assert!(c.windows(2).all(|w| w[1] > w[0]) && c[0] > 30.0 && c[127] < 11_000.0);
+        assert!((c.iter().position(|&f| f >= 250.0).unwrap() as i32 - 9).abs() <= 3, "low band mel count");
+    }
+
+    #[test]
+    fn curves_step_up() {
+        let fps = 50.0;
+        let beats: Vec<f64> = (0..32).map(|i| i as f64 * 0.5).collect();
+        let g = Grid::new(&beats, &(0..32).step_by(4).collect::<Vec<_>>());
+        let frames = 16 * 50;
+        let mut data = vec![0f32; frames * 128];
+        let mut onset = vec![0f32; frames];
+        for t in 0..frames {
+            let loud = t >= 8 * 50;
+            for m in 0..128 {
+                data[t * 128 + m] = if loud { 3.0 + m as f32 * 0.03 } else if m < 20 { 0.5 } else { 1.0 };
+            }
+            if t % if loud { 12 } else { 50 } == 0 {
+                onset[t] = 3.0;
+            }
+        }
+        let mel = LogMel { fps, n_mels: 128, data };
+        let sub: Vec<f64> = (0..160).map(|j| if j >= 80 { 1e-2 } else { 1e-5 }).collect();
+        let c = build(&g, &FrameSeries::new(&mel), &Loud::new(&sub), &onset, &[]);
+        assert_eq!(c.loud.len(), 8);
+        for (name, v) in [("loud", &c.loud), ("low", &c.low), ("bright", &c.bright), ("density", &c.density), ("activity", &c.activity)] {
+            assert!(v[7] > v[0], "{name}: {v:?}");
+        }
+        assert!(c.density[6] >= 3.0 * c.density[1], "{:?}", c.density);
+    }
+}

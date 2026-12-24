@@ -114,3 +114,73 @@ pub fn analyze(chroma: &[[f32; 12]], bpb: usize) -> Repeats {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chord(root: usize) -> [f32; 12] {
+        let mut c = [0.02f32; 12];
+        c[root % 12] = 1.0;
+        c[(root + 4) % 12] = 0.7;
+        c[(root + 7) % 12] = 0.8;
+        c
+    }
+
+    #[test]
+    fn finds_the_planted_repeat() {
+        let mut x = 7u32;
+        let mut rnd = || {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            (x >> 16) as usize
+        };
+        let phrase: Vec<usize> = (0..16).map(|_| rnd() % 12).collect();
+        let mut seq: Vec<usize> = (0..96).map(|_| rnd() % 12).collect();
+        for (k, &c) in phrase.iter().enumerate() {
+            seq[8 + k] = c;
+            seq[56 + k] = c;
+        }
+        let ch: Vec<[f32; 12]> = seq.iter().map(|&r| chord(r)).collect();
+        let r = analyze(&ch, 4);
+        let hit = r.repeats.iter().find(|r| r.len_beats == 16).expect("a 16-beat repeat");
+        assert!(hit.beat.abs_diff(8) <= 2 && hit.partner.abs_diff(56) <= 2 && hit.similarity > 0.9, "{hit:?}");
+    }
+
+    #[test]
+    fn discord_is_the_odd_stretch() {
+        let base = [0usize, 5, 7, 5];
+        let mut seq: Vec<usize> = (0..96).map(|i| base[i % 4]).collect();
+        let mut x = 3u32;
+        for s in seq.iter_mut().take(56).skip(40) {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            *s = (x >> 16) as usize % 12;
+        }
+        let ch: Vec<[f32; 12]> = seq.iter().map(|&r| chord(r)).collect();
+        let r = analyze(&ch, 4);
+        assert!(r.surprises.iter().any(|s| s.beat + s.len_beats > 40 && s.beat < 56), "{:?}", r.surprises);
+    }
+
+    #[test]
+    fn profile_is_exact_against_brute_force() {
+        let n = 40;
+        let mut x = 1u32;
+        let u: Vec<f32> = (0..n * 3)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 16) as f32 / 65536.0 - 0.5
+            })
+            .collect();
+        let mut d = vec![0f32; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                d[i * n + j] = (0..3).map(|k| u[i * 3 + k] * u[j * 3 + k]).sum();
+            }
+        }
+        let m = 5;
+        let p = profile(&d, n, m);
+        for i in 0..n - m + 1 {
+            let best = (0..n - m + 1).filter(|&j| i.abs_diff(j) >= m).map(|j| (0..m).map(|k| d[(i + k) * n + j + k]).sum::<f32>() / m as f32).fold(f32::NEG_INFINITY, f32::max);
+            assert!((p[i].0 - best).abs() < 1e-4, "{i}: {} vs {best}", p[i].0);
+        }
+    }
+}

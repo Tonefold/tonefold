@@ -9,3 +9,6 @@ license.workspace = true
 libm = "0.2"
 tonefold-fft = { path = "../tonefold-fft" }
 tonefold-dsp = { path = "../tonefold-dsp" }
+
+[dev-dependencies]
+tonefold-decode = { path = "../tonefold-decode" }

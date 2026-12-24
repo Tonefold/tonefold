@@ -123,3 +123,24 @@ impl ExternalSignals {
         self.language.iter().find(|l| t >= l.t0 && t < l.t1).map(|l| l.lang.as_str())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalising_words_and_lookups() {
+        let w = Word { text: "Haan,".into(), t0: 1.0, t1: 1.3, confidence: 0.9, channel: 0 };
+        assert_eq!(w.norm(), "haan");
+        let w2 = Word { text: "हाँ।".into(), t0: 0.0, t1: 0.2, confidence: 0.9, channel: 0 };
+        assert_eq!(w2.norm(), "हाँ", "devanagari kept, danda dropped");
+        let w3 = Word { text: "अच्छा!".into(), t0: 0.0, t1: 0.2, confidence: 0.9, channel: 0 };
+        assert_eq!(w3.norm(), "अच्छा", "the virama survives");
+        let s = ExternalSignals { words: vec![w], interrupt_prob: vec![Prob { t: 1.1, p: 0.2 }, Prob { t: 1.2, p: 0.7 }], ..Default::default() };
+        assert_eq!(s.words_in(0, 0.9, 1.1).len(), 1);
+        assert!(s.words_in(1, 0.0, 9.0).is_empty());
+        assert_eq!(ExternalSignals::max_prob(&s.interrupt_prob, 1.0, 1.15), Some(0.2));
+        assert_eq!(ExternalSignals::max_prob(&s.interrupt_prob, 5.0, 6.0), None);
+        assert!(!s.is_empty() && ExternalSignals::default().is_empty());
+    }
+}

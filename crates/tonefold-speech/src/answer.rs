@@ -60,3 +60,37 @@ pub fn from_tones(tones: &[(usize, ToneSeg)], reveal_dtmf: bool) -> Vec<Evidence
     out.sort_by(|a, b| a.t0.total_cmp(&b.t0));
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(t0: f64, t1: f64, kind: ToneKind) -> ToneSeg {
+        ToneSeg { t0, t1, kind, level_db: -20.0 }
+    }
+
+    #[test]
+    fn dtmf_is_counted_and_digits_are_hidden_unless_asked() {
+        let t: Vec<(usize, ToneSeg)> = [('4', 1.0), ('1', 1.4), ('2', 1.8), ('9', 8.0)].iter().map(|&(c, t)| (0, seg(t, t + 0.1, ToneKind::Dtmf(c)))).collect();
+        let hidden = from_tones(&t, false);
+        assert_eq!(hidden.len(), 2);
+        assert_eq!(hidden[0].detail, "3 key presses");
+        assert!(!hidden.iter().any(|e| e.detail.contains('4') || e.detail.contains('9')), "{hidden:?}");
+        assert_eq!(from_tones(&t, true)[0].detail, "3 key presses: 412");
+    }
+
+    #[test]
+    fn beep_ringback_and_busy() {
+        let beep = vec![(1, seg(10.0, 10.4, ToneKind::Single(1000.0)))];
+        assert_eq!(from_tones(&beep, false)[0].kind, "beep");
+        assert!(from_tones(&[(1, seg(0.3, 0.7, ToneKind::Single(1000.0)))], false).is_empty(), "a tone in the first 2 s is not called a beep");
+        let ring: Vec<_> = [0.5, 4.5, 8.5].iter().map(|&t| (1, seg(t, t + 1.0, ToneKind::Close(460.0)))).collect();
+        let e = from_tones(&ring, false);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].kind, "ringback_like");
+        assert!(e[0].detail.starts_with("3 tone bursts"));
+        let busy: Vec<_> = [1.0, 1.9, 2.8, 3.7].iter().map(|&t| (1, seg(t, t + 0.5, ToneKind::Single(480.0)))).collect();
+        assert!(from_tones(&busy, false).iter().any(|e| e.kind == "busy_like"));
+        assert!(from_tones(&[], false).is_empty());
+    }
+}

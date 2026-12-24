@@ -48,3 +48,19 @@ pub fn syncopation(d: &Drums) -> Syncopation {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pat(s: &str) -> Vec<bool> { s.chars().map(|c| c == 'x').collect() }
+
+    #[test]
+    fn lhl_known_values() {
+        let w = weights(16);
+        assert_eq!(lhl(&pat("x...x...x...x..."), &w), 0, "four on the floor");
+        assert_eq!(lhl(&pat("x.......x.x....."), &w), 1);
+        assert_eq!(lhl(&pat("x...x.x.x...x..."), &w), 0);
+        assert_eq!(lhl(&pat("..............x."), &w), 3);
+        assert_eq!(lhl(&pat("x.....x........."), &w), 2);
+    }
+}

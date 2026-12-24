@@ -207,3 +207,47 @@ pub fn summarize(a: &CallAnalysis, hold_music_s: f64) -> Summary {
 fn pct(x: f64) -> String {
     format!("{:.0}%", x * 100.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analyze_planes, synth::*, Config};
+
+    fn call(says: &[Say], secs: f32) -> CallAnalysis {
+        analyze_planes(&build_call(16000, secs, 2, says, Some(-62.0), 33).planes, Config::call(16000))
+    }
+    fn say(ch: usize, t0: f32, dur: f32) -> Say {
+        Say { ch, t0, voice: if ch == 0 { Voice::low() } else { Voice::high() }, utt: Utt::speech(dur) }
+    }
+
+    #[test]
+    fn a_conversation_is_reached_and_a_silent_line_is_not() {
+        let a = call(&[say(1, 1.0, 2.5), say(0, 4.2, 2.0), say(1, 7.0, 3.0), say(0, 11.0, 2.0)], 15.0);
+        let s = summarize(&a, 0.0);
+        assert_eq!(s.reach.kind, "human_likely", "{}", s.headline);
+        assert!(s.reach.first_human_s.is_some());
+        assert!(s.headline.contains("reached: human likely"), "{}", s.headline);
+
+        let a = call(&[say(1, 1.0, 2.5)], 8.0);
+        let s = summarize(&a, 0.0);
+        assert_eq!(s.reach.kind, "no_answer");
+        assert_eq!(s.attention, Attention::High);
+        assert!(s.reasons.iter().any(|r| r.id == "reachability" && r.invisible_to_text));
+        assert_eq!(summarize(&a, 12.0).reach.kind, "hold_music");
+    }
+
+    #[test]
+    fn one_long_stretch_nobody_answers_reads_as_a_recording() {
+        let a = call(&[say(1, 1.0, 2.0), say(0, 4.0, 22.0)], 28.0);
+        assert_eq!(summarize(&a, 0.0).reach.kind, "recording_likely");
+    }
+
+    #[test]
+    fn a_narrow_noisy_line_makes_the_transcript_suspect() {
+        let c = build_call(16000, 15.0, 2, &[say(1, 1.0, 2.5), say(0, 4.2, 2.0), say(1, 7.0, 3.0), say(0, 11.0, 2.0)], Some(-40.0), 33);
+        let planes: Vec<Vec<f32>> = c.planes.iter().map(|p| telephony(p, 16000)).collect();
+        let a = analyze_planes(&planes, Config::call(8000));
+        let t = trust(&a);
+        assert!(t.narrowband && t.level != "ok", "{t:?}");
+    }
+}

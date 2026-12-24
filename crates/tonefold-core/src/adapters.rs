@@ -115,3 +115,49 @@ pub fn from_json(j: &Json) -> ExternalSignals {
             .unwrap_or_default(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deepgram_multichannel() {
+        let j = Json::parse(
+            r#"{"results":{"channels":[
+              {"alternatives":[{"words":[{"word":"hello","start":0.5,"end":0.9,"confidence":0.98,"punctuated_word":"Hello."}]}]},
+              {"alternatives":[{"words":[{"word":"haan","start":1.0,"end":1.25,"confidence":0.8}]}]}]}}"#,
+        )
+        .unwrap();
+        let w = words_from_json(&j);
+        assert_eq!(w.len(), 2);
+        assert_eq!((w[0].text.as_str(), w[0].channel), ("Hello.", 0));
+        assert_eq!((w[1].norm().as_str(), w[1].channel), ("haan", 1));
+    }
+
+    #[test]
+    fn whisper_segments_and_generic() {
+        let j = Json::parse(r#"{"segments":[{"words":[{"word":" ok","start":2,"end":2.2}]},{"words":[{"word":" right","start":1,"end":1.3}]}]}"#).unwrap();
+        let w = words_from_json(&j);
+        assert_eq!(w.iter().map(|w| w.norm()).collect::<Vec<_>>(), ["right", "ok"], "sorted by time");
+        let g = from_json(
+            &Json::parse(
+                r#"{"words":[{"text":"ji","t0":3,"t1":3.2,"channel":1}],"interrupt_prob":[{"t":3.1,"p":0.9},{"t":1,"p":0.1}],
+                    "trace":[{"stage":"LLM","t0":4.0,"t1":4.9,"turn":6}],"call_end":{"t":60,"by":"caller"},"transfer_at":50,
+                    "language":[{"t0":0,"t1":5,"lang":"hi-en"}]}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(g.words[0].channel, 1);
+        assert_eq!(g.interrupt_prob[0].t, 1.0);
+        assert_eq!(g.trace[0].stage, Stage::Llm);
+        assert_eq!(g.call_end, Some(CallEnd { t: 60.0, by: EndedBy::Caller }));
+        assert_eq!((g.transfer_at, g.lang_at(2.0)), (Some(50.0), Some("hi-en")));
+    }
+
+    #[test]
+    fn unrecognised_is_empty_not_error() {
+        assert!(words_from_json(&Json::parse(r#"{"hello":1}"#).unwrap()).is_empty());
+        assert!(from_json(&Json::parse("[]").unwrap()).is_empty());
+        assert!(words_from_json(&Json::parse(r#"{"words":[{"word":"x","start":2,"end":1}]}"#).unwrap()).is_empty());
+    }
+}

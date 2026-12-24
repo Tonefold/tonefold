@@ -143,6 +143,27 @@ pub extern "C" fn tf_guardrail(h: u32) -> u32 {
     with(h, |hd| put(hd, tonefold_core::guardrail::SYSTEM_PROMPT.to_string())).unwrap_or(0)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_c_abi_drives_a_call() {
+        let h = tf_new(16000, 16000, 0);
+        assert!(h != 0);
+        let x = vec![0f32; 1600];
+        let n = unsafe { tf_push_f32(h, 0, x.as_ptr(), x.len() as u32) };
+        assert_eq!(n, 0, "silence produces no lines");
+        assert_eq!(tf_peek(h, 0), 0);
+        assert_eq!(unsafe { tf_push_f32(h, 9, x.as_ptr(), 10) }, 0, "a bad channel is ignored, not a crash");
+        tf_finish(h);
+        let t = tf_transcript(h, 0);
+        assert!(t > 0 && unsafe { std::str::from_utf8(std::slice::from_raw_parts(tf_out_ptr(h), t as usize)).unwrap() }.starts_with("call 0:00"));
+        tf_free_call(h);
+        assert_eq!(tf_finish(h), 0, "a freed handle is inert");
+    }
+}
+
 use tonefold_music::{
     analysis::analyze_planes,
     render::{self as mrender, For, KeyNotation, Options, Tier},

@@ -145,3 +145,60 @@ pub fn split(plane: &[f32], rate: u32) -> Option<Split> {
     let apart = (0..3).any(|d| gaps[d] >= MIN_GAP[d]);
     Some(Split { planes, segments: out, separation: d, gaps, reliable: d >= MIN_SEPARATION && apart && (0.1..=0.9).contains(&share) })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::synth::*;
+
+    fn mixed(a: Voice, b: Voice, b_gain_db: f32) -> (Vec<f32>, Vec<(f32, f32, usize)>) {
+        let mut says = vec![];
+        let mut truth = vec![];
+        let mut t = 1.0f32;
+        for k in 0..16 {
+            let who = (k * 7 / 3) % 2;
+            let d = 1.2 + (k % 3) as f32 * 0.5;
+            says.push(Say { ch: 0, t0: t, voice: if who == 0 { a } else { b }, utt: Utt { level_db: if who == 0 { 0.0 } else { b_gain_db }, ..Utt::speech(d) } });
+            truth.push((t, t + d, who));
+            t += d + 0.7;
+        }
+        let c = build_call(16000, t + 1.0, 1, &says, Some(-64.0), 17);
+        (c.planes.into_iter().next().unwrap(), truth)
+    }
+
+    fn accuracy(s: &Split, truth: &[(f32, f32, usize)]) -> f64 {
+        let (mut agree, mut total) = (0.0f64, 0.0f64);
+        for a in &s.segments {
+            if let Some(t) = truth.iter().find(|t| (t.0 as f64) < a.t1 && (t.1 as f64) > a.t0) {
+                total += 1.0;
+                agree += (a.speaker == t.2) as u8 as f64;
+            }
+        }
+        let acc = agree / total.max(1.0);
+        acc.max(1.0 - acc)
+    }
+
+    #[test]
+    fn a_low_voice_and_a_high_voice_are_told_apart() {
+        let (x, truth) = mixed(Voice::low(), Voice::high(), 0.0);
+        let s = split(&x, 16000).expect("enough speech");
+        assert!(s.reliable && s.separation >= MIN_SEPARATION, "separation {}", s.separation);
+        assert!(accuracy(&s, &truth) >= 0.95, "attribution {}", accuracy(&s, &truth));
+        let a = crate::stream::analyze_planes(&s.planes, crate::types::Config::call(16000));
+        let runs = 1 + truth.windows(2).filter(|w| w[0].2 != w[1].2).count();
+        assert!(a.turns.len().abs_diff(runs) <= 2, "{} turns for {runs} runs of one speaker", a.turns.len());
+        assert!(a.turns.windows(2).filter(|w| w[0].ch != w[1].ch).count() + 1 >= runs - 2, "the speakers alternate");
+    }
+
+    #[test]
+    fn two_identical_voices_are_reported_unreliable_not_guessed() {
+        let (x, _) = mixed(Voice::low(), Voice::low(), 0.0);
+        let s = split(&x, 16000).expect("enough speech");
+        assert!(!s.reliable, "two copies of one voice must not look separable (separation {})", s.separation);
+    }
+
+    #[test]
+    fn too_little_speech_is_none() {
+        assert!(split(&vec![0.0; 32000], 16000).is_none());
+    }
+}

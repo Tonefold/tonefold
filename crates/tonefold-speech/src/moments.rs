@@ -213,3 +213,78 @@ fn known_at(moments: &mut [Moment], planes: &[Vec<f32>], cfg: Config, c: &Delaye
         m.known_at = s.unwrap_or(m.known_at).min(longest);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::synth::*;
+
+    fn say(ch: usize, t0: f32, dur: f32) -> Say {
+        Say { ch, t0, voice: if ch == 0 { Voice::low() } else { Voice::high() }, utt: Utt::speech(dur) }
+    }
+    fn late() -> Vec<Vec<f32>> {
+        build_call(16000, 17.0, 2, &[say(1, 0.5, 2.0), say(0, 3.0, 1.5), say(1, 5.0, 2.0), say(0, 10.0, 1.5), say(1, 12.0, 2.0)], Some(-62.0), 9).planes
+    }
+
+    #[test]
+    fn a_late_reply_is_a_moment_and_prompt_ones_are_not() {
+        let (_, m) = analyze(&late(), Config::call(16000), &Expectations::default());
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert!((m[0].start - 7.0).abs() < 0.2 && (m[0].end - 10.0).abs() < 0.2, "{m:?}");
+        assert_eq!((m[0].verdict, m[0].confidence), (Verdict::NotJudged, "medium"));
+        assert_eq!(m[0].evidence.get("baseline").and_then(Json::as_str), Some("default"));
+    }
+
+    #[test]
+    fn audio_cut_at_known_at_still_produces_the_moment() {
+        let planes = late();
+        let exp = Expectations::default();
+        let (_, full) = analyze(&planes, Config::call(16000), &exp);
+        let n = (full[0].known_at * 16000.0).round() as usize;
+        assert!(full[0].known_at < full[0].end + 1.0, "known soon after the caller starts: {full:?}");
+        let cut: Vec<Vec<f32>> = planes.iter().map(|p| p[..n].to_vec()).collect();
+        let (_, m) = analyze(&cut, Config::call(16000), &exp);
+        assert_eq!(m.len(), 1, "cut at {}: {m:?}", full[0].known_at);
+        assert_eq!(m[0].id, full[0].id);
+    }
+
+    #[test]
+    fn the_expectation_judges_the_agents_next_turn() {
+        let mut c = DelayedReply::default();
+        assert_eq!(judge_reply(&c, Some("Booked.")).0, Verdict::NotJudged);
+        c.agent_reply_contains = vec!["to confirm".into()];
+        assert_eq!(judge_reply(&c, Some("Just TO CONFIRM, Friday?")).0, Verdict::Pass);
+        assert_eq!(judge_reply(&c, Some("Booked.")).0, Verdict::Fail);
+        assert_eq!(judge_reply(&c, None).0, Verdict::NotJudged);
+    }
+
+    #[test]
+    fn mono_and_duplicated_channels_are_unsupported() {
+        let p = late();
+        let mut mono = Config::call(16000);
+        mono.channels.truncate(1);
+        let (a, m) = analyze(&p[..1], mono, &Expectations::default());
+        assert!(a.unsupported.is_some() && m.is_empty());
+        assert_eq!(crate::summary::reach(&a, 0.0).kind, "unknown");
+        let (a, _) = analyze(&[p[0].clone(), p[0].clone()], Config::call(16000), &Expectations::default());
+        assert!(a.unsupported.is_some(), "{:?}", a.warnings);
+    }
+
+    #[test]
+    fn swapped_channels_are_warned_about() {
+        let says = [say(1, 0.5, 4.0), say(0, 5.0, 1.5), say(1, 7.0, 3.0), say(0, 10.5, 1.0)];
+        let p = build_call(16000, 13.0, 2, &says, Some(-62.0), 9).planes;
+        let straight = analyze_planes(&p, Config::call(16000));
+        let swapped = analyze_planes(&[p[1].clone(), p[0].clone()], Config::call(16000));
+        assert!(!straight.reversed && swapped.reversed, "{:?}", swapped.warnings);
+        assert!(swapped.warnings.iter().any(|w| w.contains("reversed")));
+    }
+
+    #[test]
+    fn talking_on_after_an_interruption_is_not_latency() {
+        let says = [say(1, 0.5, 6.0), say(0, 2.0, 1.5), say(1, 8.0, 2.0)];
+        let p = build_call(16000, 11.0, 2, &says, Some(-62.0), 9).planes;
+        let a = analyze_planes(&p, Config::call(16000));
+        assert!(a.turns.iter().filter(|t| t.role != Role::Caller).all(|t| t.latency.is_none()), "{:?}", a.turns.iter().map(|t| (t.ch, t.t0, t.gap_s)).collect::<Vec<_>>());
+    }
+}

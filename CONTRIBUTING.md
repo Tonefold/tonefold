@@ -13,10 +13,11 @@ Attach audio only if you made it yourself or everyone on it agreed. Never attach
 ## Send a change
 
 ```bash
-cargo build --release
+cargo test --release
+cargo test -p tonefold-wasm
 cargo build --release --target wasm32-unknown-unknown -p tonefold-wasm
 ```
 
-Keep a pull request to one thing, and show the output before and after. The regression suite is run by maintainers before a merge.
+Keep a pull request to one thing, and show the output before and after. A change in behaviour comes with a test. Tests that need a real song skip when `samples/` is absent.
 
 By contributing you agree that your work is licensed under Apache-2.0.

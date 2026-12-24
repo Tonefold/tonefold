@@ -712,3 +712,253 @@ pub fn analyze_planes_with(planes: &[Vec<f32>], cfg: Config, priors: Vec<Option<
 pub fn confidence_of(t: &TurnOut) -> Confidence {
     t.confidence
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::synth::*;
+
+    fn say(ch: usize, t0: f32, dur: f32) -> Say {
+        Say { ch, t0, voice: if ch == 0 { Voice::low() } else { Voice::high() }, utt: Utt::speech(dur) }
+    }
+
+    fn scenario() -> Call {
+        let says = [
+            say(1, 1.0, 2.5),
+            say(0, 4.2, 2.0),
+            say(1, 7.0, 6.0),
+            Say { ch: 0, t0: 9.0, voice: Voice::low(), utt: Utt::backchannel(0.4) },
+            say(0, 11.5, 3.0),
+            say(1, 15.4, 2.0),
+            say(0, 22.0, 1.5),
+        ];
+        build_call(16000, 26.0, 2, &says, Some(-62.0), 33)
+    }
+
+    #[test]
+    fn a_whole_call_end_to_end() {
+        let c = scenario();
+        let a = analyze_planes(&c.planes, Config::call(16000));
+        let roles: Vec<_> = a.turns.iter().map(|t| (t.role.name(), (t.t0 * 10.0).round() / 10.0)).collect();
+        assert_eq!(a.turns.len(), 6, "{roles:?}");
+        assert_eq!(a.turns.iter().map(|t| t.ch).collect::<Vec<_>>(), [1, 0, 1, 0, 1, 0]);
+        let p = a.turns[1].metric("pause").unwrap().reading.value.unwrap();
+        assert!((p - 0.7).abs() < 0.12, "pause {p}");
+        let bcs: Vec<_> = a.overlaps.iter().filter(|o| o.class == OverlapClass::Backchannel).collect();
+        let ints: Vec<_> = a.overlaps.iter().filter(|o| o.class == OverlapClass::Interruption).collect();
+        assert_eq!(bcs.len(), 1, "{:?}", a.overlaps.iter().map(|o| (o.class, o.t0)).collect::<Vec<_>>());
+        assert!((bcs[0].t0 - 9.0).abs() < 0.15);
+        assert_eq!(ints.len(), 1);
+        assert!((ints[0].t0 - 11.5).abs() < 0.15);
+        assert_eq!(a.dead_air.len(), 1, "{:?}", a.dead_air);
+        assert!(a.dead_air[0].t0 > 17.0 && a.dead_air[0].t1 > 21.5);
+        assert!(a.channels[0].talk_share > 0.2 && (a.channels.iter().map(|c| c.talk_share).sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(a.channels.iter().all(|c| c.line.verdict == crate::line::Verdict::Good), "{:?}", a.channels.iter().map(|c| &c.line.reasons).collect::<Vec<_>>());
+        assert!(a.turns[1].metric("pace").is_some_and(|m| !m.reading.is_na()), "{:?}", a.turns[1].metrics);
+    }
+
+    #[test]
+    fn chunking_never_changes_the_result() {
+        let c = scenario();
+        let whole = analyze_planes(&c.planes, Config::call(16000));
+        let sig = |a: &CallAnalysis| {
+            let mut s = String::new();
+            for t in &a.turns {
+                s += &format!("T{} {} {:.4} {:.4} {:?}", t.index, t.ch, t.t0, t.t1, t.gap_s);
+                for m in &t.metrics {
+                    s += &format!(" {}={:?}/{:?}", m.reading.id, m.reading.value.map(f64::to_bits), m.vs_base.map(f64::to_bits));
+                }
+                s += &format!(" o{} b{} {:?}\n", t.overlaps, t.backchannels, t.confidence);
+            }
+            for o in &a.overlaps {
+                s += &format!("O {:?} {:.4} {:?} {:?}\n", o.class, o.t0, o.confidence, o.evidence);
+            }
+            for d in &a.dead_air {
+                s += &format!("D {:.4} {:.4}\n", d.t0, d.t1);
+            }
+            s
+        };
+        let want = sig(&whole);
+        for chunk in [1usize, 97, 160, 333, 1600, 16000, 1_000_000] {
+            let mut st = Stream::new(Config::call(16000));
+            let n = c.planes[0].len();
+            let mut at = 0;
+            while at < n {
+                let end = (at + chunk).min(n);
+                if (at / chunk) % 2 == 0 {
+                    st.push(0, &c.planes[0][at..end]);
+                    st.push(1, &c.planes[1][at..end]);
+                } else {
+                    st.push(1, &c.planes[1][at..end]);
+                    st.push(0, &c.planes[0][at..end]);
+                }
+                at = end;
+            }
+            st.finish();
+            assert_eq!(sig(&st.analysis()), want, "chunk size {chunk}");
+        }
+    }
+
+    #[test]
+    fn events_are_emitted_once_in_order_and_before_the_end_of_the_call() {
+        let c = scenario();
+        let mut st = Stream::new(Config::call(16000));
+        let mut first_turn_at = None;
+        let mut events = Vec::new();
+        for (k, at) in (0..c.planes[0].len()).step_by(1600).enumerate() {
+            let end = (at + 1600).min(c.planes[0].len());
+            let mut e = st.push(0, &c.planes[0][at..end]);
+            e.extend(st.push(1, &c.planes[1][at..end]));
+            if first_turn_at.is_none() && e.iter().any(|x| matches!(x, Event::Turn(_))) {
+                first_turn_at = Some(k as f64 * 0.1);
+            }
+            events.extend(e);
+        }
+        events.extend(st.finish());
+        let turns: Vec<usize> = events.iter().filter_map(|e| if let Event::Turn(t) = e { Some(t.index) } else { None }).collect();
+        assert_eq!(turns, [0, 1, 2, 3, 4, 5], "each turn exactly once, in order");
+        assert!(first_turn_at.unwrap() < 6.0, "first turn emitted at {first_turn_at:?} s");
+    }
+
+    #[test]
+    fn a_quieter_background_voice_is_not_the_caller() {
+        let mut says = vec![];
+        for k in 0..6 {
+            says.push(Say { ch: 0, t0: 1.0 + k as f32 * 4.0, voice: Voice::low(), utt: Utt::speech(2.5) });
+        }
+        says.push(Say { ch: 1, t0: 30.0, voice: Voice::high(), utt: Utt::speech(8.0) });
+        says.push(Say { ch: 0, t0: 32.0, voice: Voice::high(), utt: Utt { level_db: -30.0, ..Utt::speech(4.0) } });
+        let c = build_call(16000, 42.0, 2, &says, Some(-70.0), 5);
+        let a = analyze_planes(&c.planes, Config::call(16000));
+        let background: Vec<_> = a.segments.iter().filter(|s| s.ch == 0 && s.t0 > 31.5 && s.t0 < 37.0).collect();
+        assert!(background.is_empty(), "the quiet voice became speech: {background:?}");
+        assert!(a.overlaps.is_empty(), "{:?}", a.overlaps.iter().map(|o| (o.class, o.t0)).collect::<Vec<_>>());
+        assert_eq!(a.segments.iter().filter(|s| s.ch == 0).count(), 6);
+    }
+
+    #[test]
+    fn peek_gives_the_latest_turn_before_it_is_final() {
+        let c = scenario();
+        let mut st = Stream::new(Config::call(16000));
+        let upto = (6.4 * 16000.0) as usize;
+        st.push(0, &c.planes[0][..upto]);
+        st.push(1, &c.planes[1][..upto]);
+        let t = st.peek_turn(0).expect("a caller turn is visible");
+        assert_eq!(t.role, Role::Caller);
+        assert!((t.gap_s.unwrap() - 0.7).abs() < 0.12, "{:?}", t.gap_s);
+        assert!(t.metric("pace").is_some());
+        assert!(st.analysis().turns.is_empty() || st.analysis().turns.len() < 2, "not yet settled");
+    }
+
+    fn test_pack() -> tonefold_pack::Pack {
+        tonefold_pack::Pack::from_sources(
+            "test",
+            "reply_pause:\n  agreement: 0.3\n  commitment: 0.3\n  refusal: 0.45\n  other: 0.4\ntalk_share_range: [0.3, 0.7]\n",
+            r#"{}"#,
+            "weak_agreement:\n  when: \"reply_type in [agreement, commitment] and hedged < 1.0 and (pause_z >= 2.0 or level_vs_base <= -1.5 or pace_vs_base <= -1.5)\"\n  confidence_floor: 0.6\ndelayed_reply:\n  when: \"reply_type in [other, unknown, question] and hedged < 1.0 and pause_s >= 1.5 and pause_z >= 3.0\"\n  confidence_floor: 0.6\n",
+            "latency_p95_s:\n  max: 1.5\n",
+            "corpus_hash: \"test\"\ndate: \"2026-11-01\"\nlanguage_mix: [\"en\"]\nversion: \"test\"\n",
+        )
+        .unwrap()
+    }
+
+    fn situation_names(t: &TurnOut, pack: &tonefold_pack::Pack) -> Vec<String> {
+        t.surprise.as_ref().map(|s| crate::interpret::situations(s, pack).into_iter().map(|s| s.name).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_caller_turn_resembling_their_own_earlier_turn_is_flagged() {
+        let says = [
+            say(1, 0.5, 1.5),
+            say(0, 3.0, 2.5),
+            say(1, 6.5, 1.5),
+            say(0, 9.0, 2.5),
+            say(1, 12.5, 1.5),
+            say(0, 15.0, 2.0),
+        ];
+        let c = build_call(16000, 18.0, 2, &says, Some(-62.0), 11);
+        let a = analyze_planes(&c.planes, Config::call(16000));
+        let caller: Vec<&TurnOut> = a.turns.iter().filter(|t| t.role == Role::Caller).collect();
+        assert_eq!(caller.len(), 3, "{caller:?}");
+        let repeat = caller[1].repeat_of.as_ref().expect("the second caller turn should compare against the first");
+        assert_eq!(repeat.turn, caller[0].index);
+        assert_eq!(repeat.method, "mfcc-dtw");
+        assert!((0.0..=1.0).contains(&repeat.similarity), "{repeat:?}");
+    }
+
+    #[test]
+    fn the_hosts_reply_kind_replaces_word_matching() {
+        let says = vec![say(1, 0.5, 2.0), say(0, 2.7, 2.5), say(1, 5.8, 2.5), say(0, 11.0, 1.0)];
+        let c = build_call(16000, 13.0, 2, &says, Some(-62.0), 9);
+        let pack = test_pack();
+        let feed = |kind: Option<&str>| {
+            let mut st = Stream::new(Config::call(16000));
+            let upto = (12.3 * 16000.0) as usize;
+            st.push(0, &c.planes[0][..upto]);
+            st.push(1, &c.planes[1][..upto]);
+            if let Some(k) = kind {
+                st.add_turn_reply(0, k);
+            }
+            situation_names(&st.peek_turn(0).unwrap(), &pack)
+        };
+        assert!(feed(Some("agreement")).contains(&"weak_agreement".to_string()), "agreement said late");
+        assert!(!feed(Some("hedge")).contains(&"weak_agreement".to_string()), "a hedge is never a weak agreement");
+        assert!(!feed(Some("refusal")).contains(&"weak_agreement".to_string()), "a late refusal is expected");
+    }
+
+    #[test]
+    fn a_late_yes_early_in_a_call_gets_a_situation_from_norms_alone() {
+        let says = vec![say(1, 0.5, 2.0), say(0, 2.7, 2.5), say(1, 5.8, 2.5), say(0, 11.0, 1.0)];
+        let c = build_call(16000, 13.0, 2, &says, Some(-62.0), 9);
+        let mut st = Stream::new(Config::call(16000));
+        let upto = (12.3 * 16000.0) as usize;
+        st.push(0, &c.planes[0][..upto]);
+        st.push(1, &c.planes[1][..upto]);
+        st.add_turn_text(0, "Yes, that works.");
+        let t = st.peek_turn(0).unwrap();
+        assert!(t.gap_s.unwrap() > 2.0, "{:?}", t.gap_s);
+        assert!(!situation_names(&t, &test_pack()).is_empty(), "no situation: pause {:?}, metrics {:?}", t.gap_s, t.metrics.iter().map(|m| m.reading.id).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_late_yes_fires_once_its_words_arrive_and_a_prompt_yes_does_not() {
+        let mut says = vec![];
+        let mut t = 0.5f32;
+        for (k, wait) in [0.5f32, 0.5, 0.5, 2.2].iter().enumerate() {
+            says.push(say(1, t, 2.0));
+            t += 2.0 + wait;
+            says.push(say(0, t, 1.2));
+            t += 1.2 + if k < 3 { 0.6 } else { 0.0 };
+        }
+        let c = build_call(16000, t + 2.0, 2, &says, Some(-62.0), 9);
+        let pack = test_pack();
+        let mut st = Stream::new(Config::call(16000));
+        let upto = ((t + 0.3) * 16000.0) as usize;
+        st.push(0, &c.planes[0][..upto]);
+        st.push(1, &c.planes[1][..upto]);
+        let before = situation_names(&st.peek_turn(0).unwrap(), &pack);
+        assert!(before.contains(&"delayed_reply".to_string()), "audio alone: a 2.2 s silence from someone who answers in 0.5 s");
+        st.add_turn_text(0, "Yes, that's fine.");
+        let after = situation_names(&st.peek_turn(0).unwrap(), &pack);
+        assert!(after.contains(&"weak_agreement".to_string()), "a plain yes after 2.2 s, from someone who answers in 0.5 s");
+        let mut quick = Stream::new(Config::call(16000));
+        let early = ((3.0 * (2.0 + 0.5 + 1.2 + 0.6) + 0.5 - 0.3) * 16000.0) as usize;
+        quick.push(0, &c.planes[0][..early]);
+        quick.push(1, &c.planes[1][..early]);
+        quick.add_turn_text(0, "Yes, that's fine.");
+        assert!(situation_names(&quick.peek_turn(0).unwrap(), &pack).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod lang_tests {
+    use super::*;
+    use tonefold_core::signals::LangSpan;
+    #[test]
+    fn language_tags_and_code_switching() {
+        let s = ExternalSignals { language: vec![LangSpan { t0: 0.0, t1: 3.0, lang: "hi".into() }, LangSpan { t0: 3.0, t1: 10.0, lang: "en".into() }], ..Default::default() };
+        assert_eq!(language_of(&s, 4.0, 6.0), (Some("en".into()), false));
+        assert_eq!(language_of(&s, 2.0, 6.0), (Some("en".into()), true), "en covers 3 of 4 s, hi 1 s: mixed");
+        assert_eq!(language_of(&s, 20.0, 22.0), (None, false));
+    }
+}

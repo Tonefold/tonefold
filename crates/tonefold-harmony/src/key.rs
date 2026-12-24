@@ -140,3 +140,55 @@ fn estimate_key_profiles(beats: &[([f32; 12], [f32; 12])]) -> KeyEstimate {
         source: "dsp",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camelot_and_open_key_known_values() {
+        assert_eq!(camelot(0, false), "8B");
+        assert_eq!(camelot(9, true), "8A");
+        assert_eq!(camelot(7, false), "9B");
+        assert_eq!(camelot(4, true), "9A");
+        assert_eq!(camelot(6, false), "2B");
+        assert_eq!(camelot(10, false), "6B");
+        assert_eq!(open_key(0, false), "1d");
+        assert_eq!(open_key(9, true), "1m");
+        assert_eq!(open_key(7, false), "2d");
+        assert_eq!(key_name(9, true), "A minor");
+    }
+
+    #[test]
+    fn camelot_circle_of_fifths() {
+        let mut seen = std::collections::HashSet::new();
+        for t in 0..12u8 {
+            let (n, up) = (camelot_number(t, false), camelot_number((t + 7) % 12, false));
+            assert_eq!(up, n % 12 + 1, "tonic {t}");
+            assert_eq!(camelot_number((t + 7) % 12, true), camelot_number(t, true) % 12 + 1);
+            assert_eq!(camelot_number((t + 9) % 12, true), n);
+            seen.insert(camelot(t, false));
+            seen.insert(camelot(t, true));
+        }
+        assert_eq!(seen.len(), 24);
+    }
+
+    #[test]
+    fn profiles_recover_every_key() {
+        for p in &PROFILES {
+            for minor in [false, true] {
+                for t in 0..12usize {
+                    let base = if minor { &p.minor } else { &p.major };
+                    let mut c = [0f32; 12];
+                    for i in 0..12 {
+                        c[(i + t) % 12] = base[i];
+                    }
+                    let k = estimate_key(&[(c, [0.0; 12])]);
+                    let w = k.per_profile.iter().find(|w| w.0 == p.name).unwrap();
+                    assert_eq!((w.1 as usize, w.2), (t, minor), "{} {t} {minor}", p.name);
+                    assert!(w.3 > 0.999);
+                }
+            }
+        }
+    }
+}

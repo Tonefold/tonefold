@@ -179,3 +179,32 @@ pub fn analyze(m: &LogMel) -> Rhythm {
     });
     Rhythm { fps: m.fps, onset, tempo: t, beats, beat_bpm }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pyramid::{decimate2, log_mel};
+
+    #[test]
+    fn click_track() {
+        for bpm in [90.0, 120.0, 140.0] {
+            let fs = 44100.0;
+            let spb = 60.0 / bpm * fs;
+            let mut x = vec![0f32; (fs * 40.0) as usize];
+            let mut t = 0.0;
+            while (t as usize) + 400 < x.len() {
+                for k in 0..400 {
+                    x[t as usize + k] = ((1.0 - k as f32 / 400.0) * libm::sinf(0.3 * k as f32)) * 0.8;
+                }
+                t += spb;
+            }
+            let m = log_mel(&decimate2(&x), fs / 2.0);
+            let r = analyze(&m);
+            let near = |x: f64| (x - bpm).abs() < 1.5;
+            assert!(near(r.tempo.bpm) || r.tempo.alternates.iter().any(|a| near(a.0)), "{bpm}: tempo {} alt {:?}", r.tempo.bpm, r.tempo.alternates);
+            let octave = |x: f64| near(x) || near(x * 2.0) || near(x / 2.0);
+            assert!(octave(r.beat_bpm), "{bpm}: beat bpm {}", r.beat_bpm);
+            assert!(r.beats.len() as f64 > 40.0 / (60.0 / bpm) * 0.4, "{bpm}: only {} beats", r.beats.len());
+        }
+    }
+}

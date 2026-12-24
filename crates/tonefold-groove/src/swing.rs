@@ -63,3 +63,23 @@ pub fn swing(st: &Streams, bt: &[f64]) -> Swing {
     let (ratio, conf, lv) = if c16 > c8 { (r16, c16, "16th") } else { (r8, c8, "8th") };
     Swing { ratio, conf, level: lv, ratio_8th: r8, conf_8th: c8, ratio_16th: r16, conf_16th: c16, scope: SCOPE }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{analyze, drums::tests::groove_audio, synth::*};
+
+    fn ratio(sw: f64) -> crate::swing::Swing {
+        let x = groove_audio(110.0, 14, 0.0, sw, false);
+        let (m, r) = pipeline(&x);
+        analyze(&m, &r, None).swing
+    }
+
+    #[test]
+    fn straight_reads_one_and_triplet_reads_two() {
+        let (s1, s2) = (ratio(1.0), ratio(2.0));
+        println!("straight {s1:?}\nswung {s2:?}");
+        assert!((s1.ratio_8th - 1.0).abs() < 0.1, "straight 8th {}", s1.ratio_8th);
+        assert!((s2.ratio_8th - 2.0).abs() < 0.2, "swung 8th {}", s2.ratio_8th);
+        assert!(s2.conf_8th > 0.3 && s1.conf_8th > 0.3);
+    }
+}

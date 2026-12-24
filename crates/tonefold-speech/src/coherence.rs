@@ -187,3 +187,103 @@ impl Bank {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::Front;
+    use crate::synth::*;
+
+    fn run(planes: &[Vec<f32>], rate: u32) -> (Bank, Vec<Vec<bool>>) {
+        let mut fronts: Vec<Front> = planes.iter().map(|_| Front::new(rate)).collect();
+        for (f, p) in fronts.iter_mut().zip(planes) {
+            f.push(p);
+            f.finish_input();
+        }
+        let mut bank = Bank::new(planes.len());
+        let mut flags = Vec::new();
+        while fronts.iter().all(|f| f.ready()) {
+            let frames: Vec<_> = fronts.iter_mut().map(|f| f.next(f32::NEG_INFINITY).unwrap()).collect();
+            for (c, f) in fronts.iter().enumerate() {
+                bank.push(c, &f.cspec);
+            }
+            let active: Vec<bool> = frames.iter().map(|f| f.db > -60.0).collect();
+            bank.step(&active);
+            flags.push(bank.leaks(&active, 0.5, 6.0, &vec![None; planes.len()]).iter().map(|l| l.is_some()).collect());
+        }
+        (bank, flags)
+    }
+
+    fn delayed(x: &[f32], samples: usize, gain: f32) -> Vec<f32> {
+        let mut y = vec![0f32; x.len()];
+        for i in samples..x.len() {
+            y[i] = gain * x[i - samples];
+        }
+        y
+    }
+
+    fn voice(seed: u64, voice: Voice, secs: f32) -> Vec<f32> {
+        build_call(16000, secs, 1, &[Say { ch: 0, t0: 0.2, voice, utt: Utt { dur: secs - 0.4, syl_rate: 4.0, ..Utt::speech(secs - 0.4) } }], None, seed).planes.remove(0)
+    }
+
+    #[test]
+    fn a_quiet_delayed_copy_is_found_in_the_right_direction() {
+        let a = voice(1, Voice::low(), 12.0);
+        let mut b = delayed(&a, 64, 0.05);
+        for (x, n) in b.iter_mut().zip(white(a.len(), -75.0, 3)) {
+            *x += n;
+        }
+        let (bank, flags) = run(&[a, b], 16000);
+        let c = bank.couplings(1.0);
+        let into_b = c.iter().find(|c| c.target == 1 && c.source == 0).unwrap();
+        let into_a = c.iter().find(|c| c.target == 0 && c.source == 1).unwrap();
+        assert!(into_b.explained > 0.8 && into_b.delay_s <= 0.01 + 1e-9, "{into_b:?}");
+        assert!((into_b.return_loss_db - 26.0).abs() < 3.0, "return loss {}", into_b.return_loss_db);
+        assert!(into_a.return_loss_db < -20.0, "the reverse reading is a louder 'copy', which is not a leak: {into_a:?}");
+        let late = &flags[300..1000];
+        assert!(late.iter().filter(|f| f[1]).count() as f64 / late.len() as f64 > 0.8, "channel 1 flagged as a leak");
+        assert!(late.iter().filter(|f| f[0]).count() as f64 / late.len() as f64 <= 0.05, "the real source is never flagged");
+    }
+
+    #[test]
+    fn independent_speakers_are_not_coupled_even_when_they_overlap() {
+        let a = voice(2, Voice::low(), 12.0);
+        let b = voice(9, Voice::high(), 12.0);
+        let (bank, flags) = run(&[a, b], 16000);
+        for c in bank.couplings(1.0) {
+            assert!(c.explained < 0.45, "{c:?}");
+        }
+        let late = &flags[300..1000];
+        assert!(late.iter().filter(|f| f[0] || f[1]).count() as f64 / late.len() as f64 <= 0.05, "talking over each other is not leakage");
+    }
+
+    #[test]
+    fn an_echo_is_found_at_its_delay_and_double_talk_is_not_called_echo() {
+        let agent = voice(4, Voice::high(), 14.0);
+        let mut echo = vec![0f32; agent.len()];
+        for (tap, g) in [(2880usize, 0.2f32), (2900, 0.08), (2960, 0.04)] {
+            for i in tap..agent.len() {
+                echo[i] += g * agent[i - tap];
+            }
+        }
+        let (bank, flags) = run(&[echo.clone(), agent.clone()], 16000);
+        let c = bank.couplings(1.0);
+        let e = c.iter().find(|c| c.target == 0 && c.source == 1).unwrap();
+        assert!((e.delay_s - 0.18).abs() <= 0.02, "{e:?}");
+        assert!(e.explained > 0.6, "{e:?}");
+        let echo_frac = flags[400..1300].iter().filter(|f| f[0]).count() as f64 / 900.0;
+        assert!(echo_frac > 0.7, "echo flagged {echo_frac}");
+        let caller = voice(7, Voice::low(), 14.0);
+        let mixed: Vec<f32> = echo.iter().zip(&caller).map(|(e, c)| e + c * 2.0).collect();
+        let (_, flags) = run(&[mixed, agent], 16000);
+        let dt = flags[400..1300].iter().filter(|f| f[0]).count() as f64 / 900.0;
+        assert!(dt < 0.15, "double talk flagged as echo {dt}");
+    }
+
+    #[test]
+    fn identical_channels_are_not_both_discarded() {
+        let a = voice(5, Voice::low(), 8.0);
+        let (_, flags) = run(&[a.clone(), a], 16000);
+        assert!(flags[300..700].iter().all(|f| !f[0] && !f[1]), "a duplicated mono file has no source to prefer");
+    }
+}

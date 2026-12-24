@@ -147,3 +147,56 @@ pub fn check_text(text: &str) -> Vec<Finding> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flagged(s: &str) -> Vec<String> {
+        check_text(s).into_iter().map(|f| f.text.to_lowercase()).collect()
+    }
+
+    #[test]
+    fn flags_attributed_emotion() {
+        assert_eq!(flagged("You sound frustrated with this."), ["frustrated"]);
+        assert_eq!(flagged("I understand your frustration."), ["frustration"]);
+        assert_eq!(flagged("That sounds really stressful."), ["stressful"]);
+        assert_eq!(flagged("Aap gussa mat hoiye"), ["gussa"], "romanised Hindi");
+        assert_eq!(flagged("The customer seems upset about the charge."), ["upset"]);
+        assert_eq!(flagged("Sir, don't be ANGRY with me, you were calm earlier"), ["calm"], "angry has no cue in range, calm does");
+    }
+
+    #[test]
+    fn flags_emotion_talk_and_offsets() {
+        let s = "I can tell the mood is shifting.";
+        let f = check_text(s);
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].kind, &s[f[0].start..f[0].end]), (FindingKind::EmotionTalk, "mood"));
+    }
+
+    #[test]
+    fn leaves_ordinary_agent_speech_alone() {
+        for ok in [
+            "I'd be happy to help with that.",
+            "Glad to assist. Let me check the due date.",
+            "Is Friday fine? I can also split the payment.",
+            "Sure sir, I'm happy to help.",
+            "Of course ma'am, glad to do that.",
+            "We can calm things down by moving the date.",
+            "Please hold while I stress-test nothing.",
+        ] {
+            assert!(check_text(ok).is_empty(), "{ok:?} -> {:?}", check_text(ok));
+        }
+        assert!(check_text("").is_empty());
+    }
+
+    #[test]
+    fn curly_apostrophes_and_policies() {
+        assert_eq!(flagged("You\u{2019}re upset"), ["upset"]);
+        for i in Industry::ALL {
+            assert!(!policy(i).is_empty() && Industry::parse(i.name()) == Some(i));
+            assert!(check_text(policy(i)).is_empty(), "the policies themselves must pass the check: {:?}", check_text(policy(i)));
+        }
+        assert!(SYSTEM_PROMPT.contains("not emotions"));
+    }
+}

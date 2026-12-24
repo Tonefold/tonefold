@@ -584,3 +584,137 @@ pub fn check(text: &str) -> String {
     ])
     .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonefold_speech::synth::*;
+
+    fn minimal_pack_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tonefold-pack-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("norms.yaml"), "reply_pause:\n  agreement: 9.9\n  commitment: 9.9\n  refusal: 9.9\n  other: 9.9\ntalk_share_range: [0.0, 1.0]\n").unwrap();
+        std::fs::write(dir.join("percentiles.json"), "{}").unwrap();
+        std::fs::write(dir.join("situations.yaml"), "x:\n  when: \"pause_s >= 0.0\"\n  confidence_floor: 0.1\n").unwrap();
+        std::fs::write(dir.join("assertions.yaml"), "latency_p95_s:\n  max: 1.0\n").unwrap();
+        std::fs::write(dir.join("meta.yaml"), "corpus_hash: \"custom\"\ndate: \"2026-11-01\"\nlanguage_mix: [\"en\"]\nversion: \"custom\"\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn resolve_pack_explicit_path_wins() {
+        let dir = minimal_pack_dir();
+        let pack = resolve_pack(Some(dir.to_str().unwrap()), None).unwrap();
+        assert_eq!(pack.meta.corpus_hash, "custom");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_pack_applies_an_overlay_without_forking_the_base_pack() {
+        let overlay_dir = std::env::temp_dir().join(format!("tonefold-overlay-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&overlay_dir).unwrap();
+        std::fs::write(overlay_dir.join("meta.yaml"), "corpus_hash: \"overlaid\"\ndate: \"2026-11-01\"\nlanguage_mix: [\"en\"]\nversion: \"2026-11\"\n").unwrap();
+        let pack = resolve_pack(None, Some(overlay_dir.to_str().unwrap())).unwrap();
+        assert_eq!(pack.name, "default", "overlay changes thresholds, not the base pack's identity");
+        assert_eq!(pack.meta.corpus_hash, "overlaid");
+        let _ = std::fs::remove_dir_all(&overlay_dir);
+    }
+
+    #[test]
+    fn resolve_pack_falls_back_to_the_compiled_in_default() {
+        let pack = resolve_pack(None, None).unwrap();
+        assert_eq!(pack.name, "default");
+    }
+
+    #[test]
+    fn render_json_wraps_facts_and_interpretation_and_facts_stay_pack_invariant() {
+        let track = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/demo/late-yes.mp3");
+        let h = run(&HearArgs { track: track.to_string_lossy().into_owned(), music: Some(false), ..Default::default() }).unwrap();
+        let default_pack = resolve_pack(None, None).unwrap();
+        let default_out = render_json(&h, &default_pack);
+        let facts = default_out.get("facts").cloned();
+        assert!(facts.is_some(), "{default_out}");
+        let interp = default_out.get("interpretation").expect("interpretation key");
+        assert_eq!(interp.get("pack").and_then(Json::as_str), Some("default@2026-11"));
+
+        let dir = minimal_pack_dir();
+        let alt_pack = resolve_pack(Some(dir.to_str().unwrap()), None).unwrap();
+        let alt_out = render_json(&h, &alt_pack);
+        let alt_interp = alt_out.get("interpretation").unwrap();
+        assert_ne!(alt_interp.get("pack").and_then(Json::as_str), Some("default@2026-11"));
+        assert_eq!(alt_interp.get("corpus_hash").and_then(Json::as_str), Some("custom"));
+        assert_eq!(alt_out.get("facts"), facts.as_ref(), "facts must not move when only the pack changes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_pack_bad_path_is_a_clear_error_not_a_silent_default() {
+        let err = resolve_pack(Some("/no/such/pack/dir"), None).unwrap_err();
+        assert!(err.contains("--pack"), "{err}");
+    }
+
+    #[test]
+    fn baselines_are_stored_by_hashed_id_and_can_be_erased() {
+        let dir = std::env::temp_dir().join(format!("tonefold-bl-{}", std::process::id()));
+        let b = Baseline { pause: vec![0.8, 0.9, 1.0], pace: vec![4.0, 4.2, 4.1], range: vec![6.0, 7.0, 6.5], level: vec![-30.0, -31.0, -29.0] };
+        assert!(load_baseline(&dir, "caller-1").is_none());
+        save_baseline(&dir, "caller-1", &b).unwrap();
+        let back = load_baseline(&dir, "caller-1").unwrap();
+        assert!(back.ready() && back.pace == b.pace);
+        assert!(load_baseline(&dir, "caller-2").is_none(), "another id sees nothing");
+        let evil = baseline_path(&dir, "../../etc/passwd");
+        assert!(evil.starts_with(&dir) && !evil.to_string_lossy().contains("passwd"));
+        assert_eq!(forget_baseline(&dir, "caller-1"), Ok(true));
+        assert_eq!(forget_baseline(&dir, "caller-1"), Ok(false));
+        assert!(load_baseline(&dir, "caller-1").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_roundtrip() {
+        let c = Json::parse(&check("You sound frustrated with this.")).unwrap();
+        assert_eq!(c.get("clean"), Some(&Json::Bool(false)));
+        assert_eq!(Json::parse(&check("Happy to help.")).unwrap().get("clean"), Some(&Json::Bool(true)));
+    }
+
+    #[test]
+    fn quiet_stretches_exclude_speech_and_tones() {
+        let says = [Say { ch: 0, t0: 1.0, voice: Voice::low(), utt: Utt::speech(2.0) }, Say { ch: 0, t0: 20.0, voice: Voice::low(), utt: Utt::speech(2.0) }];
+        let c = build_call(16000, 24.0, 1, &says, Some(-62.0), 1);
+        let mut cfg = Config::call(16000);
+        cfg.channels.truncate(1);
+        let a = tonefold_speech::stream::analyze_planes(&c.planes, cfg);
+        let g = quiet_of_speech(&a, 0);
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert!((g[0].0 - 3.0).abs() < 0.3 && (g[0].1 - 20.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn music_check_separates_music_from_noise_and_silence() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        let mut tracks: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "mp3")).collect();
+        tracks.sort();
+        let mut hits = 0;
+        for t in &tracks {
+            let d = tonefold_decode::decode_file(t).unwrap();
+            let mono = tonefold_dsp::pyramid::mono(&d.planes);
+            let slice = &mono[(5.0 * d.rate as f64) as usize..(25.0 * d.rate as f64) as usize];
+            if music_like(slice, d.rate).is_some() {
+                hits += 1;
+            }
+        }
+        eprintln!("music-like: {hits}/{} sample tracks", tracks.len());
+        assert!(tracks.is_empty() || hits as f64 / tracks.len() as f64 >= 0.8, "only {hits}/{} sample tracks read as music", tracks.len());
+        let noise = white(16000 * 20, -35.0, 3);
+        assert!(music_like(&noise, 16000).is_none(), "white noise at -35 dBFS");
+        assert!(music_like(&vec![0.0; 16000 * 20], 16000).is_none(), "silence");
+        let tone: Vec<f32> = (0..16000 * 20).map(|i| 0.1 * libm_sin(i)).collect();
+        assert!(music_like(&tone, 16000).is_none(), "a steady tone");
+        let room = white(16000 * 20, -52.0, 9);
+        assert!(music_like(&room, 16000).is_none(), "room tone");
+    }
+
+    fn libm_sin(i: usize) -> f32 {
+        (2.0 * std::f64::consts::PI * 425.0 * i as f64 / 16000.0).sin() as f32
+    }
+}

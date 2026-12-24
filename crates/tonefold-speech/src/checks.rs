@@ -154,3 +154,64 @@ pub fn replay_table(rows: &[ReplayRow]) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{stream::analyze_planes, synth::*, types::Config};
+    use tonefold_core::signals::{Prob, Word};
+
+    fn call(agent_gain_db: f32, agent_rate: f32) -> (Vec<Vec<f32>>, CallAnalysis) {
+        let says = [
+            Say { ch: 1, t0: 1.0, voice: Voice::high(), utt: Utt { level_db: agent_gain_db, syl_rate: agent_rate, ..Utt::speech(3.0) } },
+            Say { ch: 0, t0: 5.2, voice: Voice::low(), utt: Utt::speech(2.0) },
+            Say { ch: 1, t0: 8.0, voice: Voice::high(), utt: Utt { level_db: agent_gain_db, syl_rate: agent_rate, ..Utt::speech(8.0) } },
+            Say { ch: 0, t0: 10.0, voice: Voice::low(), utt: Utt::backchannel(0.4) },
+            Say { ch: 0, t0: 13.0, voice: Voice::low(), utt: Utt::speech(2.5) },
+            Say { ch: 1, t0: 18.5, voice: Voice::high(), utt: Utt { level_db: agent_gain_db, syl_rate: agent_rate, ..Utt::speech(3.0) } },
+        ];
+        let c = build_call(16000, 24.0, 2, &says, Some(-62.0), 6);
+        let a = analyze_planes(&c.planes, Config::call(16000));
+        (c.planes, a)
+    }
+
+    #[test]
+    fn assertions_pass_and_fail_with_the_number_that_decided_it() {
+        let (_, a) = call(0.0, 4.0);
+        let spec = Json::parse(r#"{"checks":[{"id":"latency_p95_s","max":5},{"id":"latency_max_s","max":0.5},{"id":"backchannels","min":1},{"id":"turns","min":4},{"id":"agent_dropouts","max":0},{"id":"echo_explained","max":0.1}]}"#).unwrap();
+        let r = run(&a, &spec, None).unwrap();
+        let by = |id: &str| r.iter().find(|c| c.id == id).unwrap();
+        assert!(by("latency_p95_s").ok && by("backchannels").ok && by("turns").ok && by("agent_dropouts").ok && by("echo_explained").ok, "{r:?}");
+        assert!(!by("latency_max_s").ok && by("latency_max_s").value.unwrap() > 0.5, "{:?}", by("latency_max_s"));
+        assert_eq!(to_json(&r).get("passed"), Some(&Json::Bool(false)));
+        assert!(run(&a, &Json::parse(r#"{"checks":[{"id":"nope","max":1}]}"#).unwrap(), None).is_err());
+        assert!(run(&a, &Json::parse(r#"{"checks":[{"id":"turns"}]}"#).unwrap(), None).is_err());
+    }
+
+    #[test]
+    fn agent_voice_drift_against_a_reference_render() {
+        let (_, reference) = call(0.0, 4.0);
+        let spec = Json::parse(r#"{"checks":[{"id":"agent_pace_drift_pct","max":15},{"id":"agent_level_drift_db","max":3}]}"#).unwrap();
+        let (_, same) = call(0.0, 4.0);
+        assert!(run(&same, &spec, Some(&reference)).unwrap().iter().all(|c| c.ok));
+        let (_, drifted) = call(-8.0, 5.8);
+        let r = run(&drifted, &spec, Some(&reference)).unwrap();
+        assert!(r.iter().all(|c| !c.ok), "{r:?}");
+        assert!((r[1].value.unwrap() + 8.0).abs() < 1.5, "level drift {:?}", r[1]);
+        assert!(r[0].value.unwrap() > 25.0, "pace drift {:?}", r[0]);
+        assert!(run(&drifted, &spec, None).is_err(), "drift without a reference is an error, not a pass");
+    }
+
+    #[test]
+    fn replay_shows_how_host_signals_change_the_reading() {
+        let (planes, _) = call(0.0, 4.0);
+        let base = Config::call(16000);
+        let words = ExternalSignals { words: vec![Word { text: "wait".into(), t0: 10.02, t1: 10.3, confidence: 0.9, channel: 0 }], ..Default::default() };
+        let vendor = ExternalSignals { interrupt_prob: vec![Prob { t: 10.1, p: 0.05 }], ..Default::default() };
+        let rows = replay(&planes, &base, &[("audio only".into(), ExternalSignals::default()), ("asr says 'wait'".into(), words), ("vendor p=0.05".into(), vendor)]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[0].backchannels, rows[1].backchannels, rows[2].backchannels), (1, 0, 1), "{}", replay_table(&rows));
+        assert_eq!((rows[0].interruptions, rows[1].interruptions), (1, 2), "the 13 s caller speech over the agent is a real interruption in every variant");
+        assert!(replay_table(&rows).contains("asr says 'wait'"));
+    }
+}

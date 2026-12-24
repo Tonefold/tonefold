@@ -440,3 +440,82 @@ pub fn analyze(mel: &LogMel, beats: &[f64], chroma: &[[f32; 12]], g: &Grid, loud
         .collect();
     Sections { boundaries, sections, novelty: nv }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn synth(blocks: &[usize], per: usize) -> (LogMel, Vec<f64>, Vec<[f32; 12]>) {
+        let fps = 50.0;
+        let (n, spb) = (blocks.len() * per, 25usize);
+        let beats: Vec<f64> = (0..n).map(|i| (i * spb) as f64 / fps).collect();
+        let frames = n * spb;
+        let mut data = vec![0f32; frames * 128];
+        let mut chroma = Vec::new();
+        for i in 0..n {
+            let b = blocks[i / per];
+            let mut c = [0.05f32; 12];
+            c[(b * 3) % 12] = 1.0;
+            c[(b * 3 + 4) % 12] = 0.7;
+            chroma.push(c);
+            for t in i * spb..(i + 1) * spb {
+                for m in 0..128 {
+                    data[t * 128 + m] = 2.0 + 3.0 * libm::sinf((m as f32 + 7.0 * b as f32) * 0.15 * (1.0 + b as f32 * 0.4)).abs();
+                }
+            }
+        }
+        (LogMel { fps, n_mels: 128, data }, beats, chroma)
+    }
+
+    #[test]
+    fn finds_the_block_boundaries_and_letters() {
+        let blocks = [0, 1, 0, 1, 2, 0];
+        let (mel, beats, chroma) = synth(&blocks, 16);
+        let g = Grid::new(&beats, &(0..beats.len()).step_by(4).collect::<Vec<_>>());
+        let loud = Loud::new(&vec![1e-3; (beats.len() * 25 / 5).max(40)]);
+        let s = analyze(&mel, &beats, &chroma, &g, &loud, false, None);
+        let found: Vec<usize> = s.boundaries.iter().map(|b| b.beat).collect();
+        for want in [16, 32, 48, 64, 80] {
+            assert!(found.iter().any(|&b| b.abs_diff(want) <= 4), "boundary {want} missing in {found:?}");
+        }
+        assert!(found.iter().all(|b| b % 4 == 0), "snapped to bars: {found:?}");
+        let letters: String = s.sections.iter().map(|x| x.letter).collect();
+        assert_eq!(letters.len(), 6, "{letters} / {found:?}");
+        let l: Vec<char> = letters.chars().collect();
+        assert_eq!(l[0], l[2], "{letters}");
+        assert_eq!(l[0], l[5], "{letters}");
+        assert_eq!(l[1], l[3], "{letters}");
+        assert_ne!(l[0], l[1], "{letters}");
+        assert_ne!(l[4], l[0], "{letters}");
+        assert_ne!(l[4], l[1], "{letters}");
+    }
+
+    #[test]
+    fn transposition_invariant_ssm_matches_shifted_chroma() {
+        let n = 12;
+        let mut f = Feat { n, dim: 18, data: vec![0.0; n * 18] };
+        for i in 0..n {
+            let r = &mut f.data[i * 18..(i + 1) * 18];
+            r[(i * 5) % 12] = 1.0;
+            r[(i * 5 + 4) % 12] = 0.5;
+            unit_norm(&mut r[..12]);
+        }
+        assert!(ssm(&f, true)[1] > 0.49 && ssm(&f, false)[1] < 0.2);
+    }
+
+    #[test]
+    fn jacobi_recovers_known_eigenvalues() {
+        let (ev, _) = jacobi(vec![2.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 5.0], 3);
+        assert!((ev[0] - 1.0).abs() < 1e-9 && (ev[1] - 3.0).abs() < 1e-9 && (ev[2] - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn chorus_is_the_repeated_loud_cluster() {
+        let l = label(&[0, 1, 2, 1, 2, 3], &[-20.0, -14.0, -9.0, -14.0, -9.0, -22.0]);
+        assert_eq!(l[0].0, "intro");
+        assert_eq!(l[5].0, "outro");
+        assert_eq!(l[2].0, "chorus");
+        assert_eq!(l[1].0, "verse");
+        assert_eq!(label(&[0, 1, 0, 1, 0], &[-20.0, -10.0, -23.0, -10.0, -21.0])[2].0, "breakdown");
+    }
+}

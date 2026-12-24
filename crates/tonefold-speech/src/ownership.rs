@@ -71,3 +71,43 @@ impl Ownership {
         self.ready(ch).then(|| self.level[ch].mean_db)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(db: f32) -> Frame {
+        Frame { db, voicing: 0.9, f0: 120.0, ..Frame::default() }
+    }
+
+    fn trained(levels: &[f64]) -> Ownership {
+        let mut o = Ownership::new(levels.len(), Tuning::default());
+        for (c, &l) in levels.iter().enumerate() {
+            for _ in 0..MIN_HOPS {
+                o.learn(c, &frame(l as f32), -80.0, true, false, false);
+            }
+        }
+        o
+    }
+
+    #[test]
+    fn a_leak_is_attributed_to_the_louder_owner_but_a_real_overlap_is_kept() {
+        let o = trained(&[-40.0, -30.0]);
+        assert_eq!(o.leaks(&[frame(-62.0), frame(-30.0)]), [true, false]);
+        assert_eq!(o.leaks(&[frame(-40.0), frame(-30.0)]), [false, false]);
+        assert_eq!(o.leaks(&[frame(-48.0), frame(-30.0)]), [false, false]);
+        assert!(o.leaks(&[frame(-63.0), frame(-85.0)])[0], "faint (23 dB under normal) and unexplained: someone else");
+        assert!(!o.leaks(&[frame(-57.0), frame(-85.0)])[0], "17 dB under normal is still plausibly this speaker (a quiet backchannel)");
+    }
+
+    #[test]
+    fn nothing_is_judged_before_a_normal_level_is_known() {
+        let o = Ownership::new(2, Tuning::default());
+        assert_eq!(o.leaks(&[frame(-70.0), frame(-30.0)]), [false, false]);
+        let mut o = Ownership::new(1, Tuning::default());
+        o.learn(0, &frame(-30.0), -80.0, true, false, true);
+        o.learn(0, &frame(-30.0), -80.0, true, true, false);
+        o.learn(0, &Frame { db: -30.0, voicing: 0.2, ..Frame::default() }, -80.0, true, false, false);
+        assert!(o.normal_db(0).is_none());
+    }
+}

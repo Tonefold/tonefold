@@ -229,3 +229,37 @@ pub(crate) fn locate(bt: &[f64], t: f64) -> Option<(usize, f64)> {
     }
     Some((i - 1, (t - bt[i - 1]) / (bt[i] - bt[i - 1])))
 }
+
+#[cfg(test)]
+pub(crate) mod synth {
+    use tonefold_dsp::{pyramid::{decimate2, log_mel, LogMel}, rhythm::{analyze, Rhythm}};
+    pub const FS: f64 = 44100.0;
+    pub struct Lcg(pub u32);
+    impl Lcg {
+        pub fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+            (self.0 >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        }
+    }
+    pub fn add(x: &mut [f32], t_s: f64, kind: char, amp: f32, rng: &mut Lcg) {
+        let s0 = (t_s * FS).round() as usize;
+        let (len, _) = match kind { 'K' => (9000, 0), 'S' => (6000, 0), 'H' => (2500, 0), _ => (3000, 0) };
+        let mut prev = 0f32;
+        for k in 0..len {
+            if s0 + k >= x.len() { break; }
+            let t = k as f64 / FS;
+            let v = match kind {
+                'K' => (libm::sin(2.0 * core::f64::consts::PI * 50.0 * t) * libm::exp(-t * 18.0)) as f32 * 1.2,
+                'S' => { let n = rng.next(); let d = n - prev; prev = n; (d * 0.5 + 0.5 * libm::sin(2.0 * core::f64::consts::PI * 200.0 * t) as f32) * libm::exp(-t * 30.0) as f32 }
+                'H' => { let n = rng.next(); let d = n - prev; prev = n; d * 0.5 * libm::exp(-t * 120.0) as f32 }
+                _ => { let a = if k < 400 { k as f32 / 400.0 } else { 1.0 }; a * libm::sin(2.0 * core::f64::consts::PI * 1000.0 * t) as f32 * libm::exp(-t * 60.0) as f32 }
+            };
+            x[s0 + k] += amp * v;
+        }
+    }
+    pub fn pipeline(x: &[f32]) -> (LogMel, Rhythm) {
+        let m = log_mel(&decimate2(x), FS / 2.0);
+        let r = analyze(&m);
+        (m, r)
+    }
+}
