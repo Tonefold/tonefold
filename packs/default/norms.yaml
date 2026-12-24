@@ -1,0 +1,6 @@
+reply_pause:
+  agreement: 0.3
+  commitment: 0.3
+  refusal: 0.45
+  other: 0.4
+talk_share_range: [0.3, 0.7]

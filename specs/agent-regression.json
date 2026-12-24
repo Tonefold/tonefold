@@ -1,0 +1,8 @@
+{"checks":[
+ {"id":"agent_clipping","max":0.002},
+ {"id":"agent_dropouts","max":0},
+ {"id":"agent_line_quality","min":1},
+ {"id":"agent_pace_drift_pct","max":15},
+ {"id":"agent_level_drift_db","max":3},
+ {"id":"agent_pitch_range_drift_st","max":3}
+]}

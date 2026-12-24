@@ -1,0 +1,5 @@
+delayed_reply:
+  min_gap_s: 0.7
+  above_usual_s: 0.5
+  default_usual_s: 0.7
+  usual_min_turns: 3

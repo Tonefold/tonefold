@@ -1,0 +1,9 @@
+[package]
+name = "tonefold-decode"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+symphonia = { version = "0.6.1", features = ["mp3", "aac", "alac", "isomp4", "flac", "wav", "pcm", "ogg", "vorbis"] }

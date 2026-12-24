@@ -1,0 +1,15 @@
+weak_agreement:
+  when: "reply_type in [agreement, commitment] and hedged < 1.0 and ((pause_z >= 2.0 and pause_s >= 0.7) or level_vs_base <= -4.0 or pace_vs_base <= -1.5 or range_vs_base <= -1.5)"
+  confidence_floor: 0.7
+delayed_reply:
+  when: "reply_type in [other, unknown, question] and hedged < 1.0 and pause_s >= 1.5 and pause_z >= 3.0"
+  confidence_floor: 0.6
+rising_statement:
+  when: "reply_type in [agreement, commitment, other] and hedged < 1.0 and word_count >= 2 and end_slope >= 4.0"
+  confidence_floor: 0.5
+quieter_slower:
+  when: "level_vs_base <= -6.0 and pace_z <= -1.5"
+  confidence_floor: 0.5
+repeated_talk_over:
+  when: "floor_bids_count >= 2 and started_over >= 1.0"
+  confidence_floor: 0.5

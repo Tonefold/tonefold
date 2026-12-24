@@ -1,0 +1,14 @@
+latency_p95_s:
+  max: 3.5
+dead_air_max_s:
+  max: 8.0
+interruptions_by_caller:
+  max: 3.0
+agent_clipping:
+  max: 0.002
+agent_dropouts:
+  max: 0.0
+echo_explained:
+  max: 0.1
+agent_line_quality:
+  min: 1.0

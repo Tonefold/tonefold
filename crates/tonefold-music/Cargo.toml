@@ -1,0 +1,17 @@
+[package]
+name = "tonefold-music"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+libm = "0.2"
+serde_json = "1.0.151"
+tonefold-core = { path = "../tonefold-core" }
+tonefold-dsp = { path = "../tonefold-dsp" }
+tonefold-decode = { path = "../tonefold-decode" }
+tonefold-harmony = { path = "../tonefold-harmony" }
+tonefold-groove = { path = "../tonefold-groove" }
+tonefold-structure = { path = "../tonefold-structure" }
+tonefold-beat = { path = "../tonefold-beat" }

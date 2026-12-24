@@ -1,0 +1,6 @@
+target/
+**/node_modules/
+*.mp3
+*.wav
+tonefold-cases/
+.DS_Store

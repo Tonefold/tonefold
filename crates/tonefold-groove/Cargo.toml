@@ -1,0 +1,11 @@
+[package]
+name = "tonefold-groove"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+libm = "0.2"
+tonefold-fft = { path = "../tonefold-fft" }
+tonefold-dsp = { path = "../tonefold-dsp" }

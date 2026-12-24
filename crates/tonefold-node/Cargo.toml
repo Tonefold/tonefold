@@ -1,0 +1,21 @@
+[package]
+name = "tonefold-node"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "3", default-features = false, features = ["napi9", "tokio_rt"] }
+napi-derive = "3"
+tokio = { version = "1", features = ["rt"] }
+tonefold-music = { path = "../tonefold-music" }
+tonefold-speech = { path = "../tonefold-speech" }
+tonefold-pack = { path = "../tonefold-pack" }
+tonefold-core = { path = "../tonefold-core" }
+
+[build-dependencies]
+napi-build = "2"

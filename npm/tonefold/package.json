@@ -1,0 +1,38 @@
+{
+  "name": "tonefold",
+  "version": "0.2.0",
+  "description": "The audio context your LLM is missing: turns a call or a song into a few short, measured lines a model can read. CLI, MCP server and local HTTP API in one native binary.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Tonefold/tonefold",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tonefold/tonefold.git"
+  },
+  "keywords": [
+    "mcp",
+    "voice-agent",
+    "audio",
+    "call-analysis",
+    "speech",
+    "music-analysis",
+    "rust"
+  ],
+  "bin": {
+    "tonefold": "bin/tonefold.js"
+  },
+  "files": [
+    "bin",
+    "assets",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "optionalDependencies": {
+    "@tonefold/cli-darwin-arm64": "0.2.0",
+    "@tonefold/cli-darwin-x64": "0.2.0",
+    "@tonefold/cli-linux-x64": "0.2.0",
+    "@tonefold/cli-linux-arm64": "0.2.0",
+    "@tonefold/cli-win32-x64": "0.2.0"
+  }
+}

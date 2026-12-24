@@ -1,0 +1,17 @@
+[package]
+name = "tonefold-calls"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+schemars = "1.2.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tonefold-music = { version = "0.1.0", path = "../tonefold-music" }
+tonefold-speech = { path = "../tonefold-speech" }
+tonefold-pack = { path = "../tonefold-pack" }
+tonefold-core = { path = "../tonefold-core" }
+tonefold-decode = { path = "../tonefold-decode" }
+tonefold-dsp = { path = "../tonefold-dsp" }

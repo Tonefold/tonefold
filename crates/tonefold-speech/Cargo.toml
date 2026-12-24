@@ -1,0 +1,13 @@
+[package]
+name = "tonefold-speech"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+libm = "0.2"
+tonefold-core = { path = "../tonefold-core" }
+tonefold-fft = { path = "../tonefold-fft" }
+tonefold-dsp = { path = "../tonefold-dsp" }
+tonefold-pack = { path = "../tonefold-pack" }

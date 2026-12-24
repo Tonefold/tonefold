@@ -1,0 +1,27 @@
+[build-system]
+requires = ["maturin>=1.5"]
+build-backend = "maturin"
+
+[project]
+name = "tonefold"
+version = "0.2.0"
+description = "The audio context your LLM is missing: turns a call or a song into a few short, measured lines a model can read. Python library plus the tonefold CLI, MCP server and HTTP API."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+keywords = ["voice-agent", "mcp", "audio", "call-analysis", "speech", "music-analysis", "rust"]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Analysis",
+  "Intended Audience :: Developers",
+]
+
+[project.urls]
+Homepage = "https://github.com/Tonefold/tonefold"
+Repository = "https://github.com/Tonefold/tonefold"
+
+[tool.maturin]
+module-name = "tonefold"
+data = "data"

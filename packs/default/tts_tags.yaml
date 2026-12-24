@@ -1,0 +1,14 @@
+whispers:
+  when: "level_delta_db <= -6.0 and hnr_delta_db <= -2.0"
+shouts:
+  when: "level_delta_db >= 6.0 and pitch_range_delta_pct >= 15.0"
+excited:
+  when: "pace_delta_pct >= 15.0 and pitch_range_delta_pct >= 15.0"
+sad:
+  when: "pace_delta_pct <= -15.0 and pitch_range_delta_pct <= -15.0 and end_slope_delta <= -2.0"
+tired:
+  when: "pace_delta_pct <= -15.0 and pitch_range_delta_pct <= -15.0"
+laughs:
+  when: "nonspeech_energy_ratio >= 0.3"
+sighs:
+  when: "nonspeech_energy_ratio >= 0.15 and level_delta_db <= -4.0 and hnr_delta_db <= -3.0"

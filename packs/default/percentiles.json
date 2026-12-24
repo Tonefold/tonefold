@@ -1,0 +1,4 @@
+{
+  "level": { "quiet": -24.0, "loud": -6.0 },
+  "pace": { "slow": 2.0, "fast": 5.0 }
+}

@@ -1,0 +1,9 @@
+{"checks":[
+ {"id":"latency_p95_s","max":3.5},
+ {"id":"dead_air_max_s","max":8},
+ {"id":"interruptions_by_caller","max":3},
+ {"id":"agent_clipping","max":0.002},
+ {"id":"agent_dropouts","max":0},
+ {"id":"echo_explained","max":0.1},
+ {"id":"agent_line_quality","min":1}
+]}
