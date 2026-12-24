@@ -76,7 +76,12 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut s, _) = l.accept().await.unwrap();
             let mut buf = vec![0u8; 4096];
-            let n = s.read(&mut buf).await.unwrap();
+            let mut n = 0;
+            while !buf[..n].ends_with(br#"{"a":1}"#) {
+                let read = s.read(&mut buf[n..]).await.unwrap();
+                assert!(read > 0, "the request ended early");
+                n += read;
+            }
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await.unwrap();
             String::from_utf8_lossy(&buf[..n]).into_owned()
         });
