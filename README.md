@@ -138,6 +138,14 @@ flowchart LR
 - **Honest.** Below its confidence threshold a value reads `n/a`, with the reason.
 - **Yours to tune.** Thresholds live in [`packs/default`](packs/default), not in the code.
 
+**Gate your CI** with one step:
+
+```yaml
+- uses: Tonefold/tonefold/.github/actions/tonefold-assert@main
+  with:
+    call: test-calls/booking.wav
+```
+
 ## Privacy
 
 Audio stays in the process. Keypad digits are counted, never reported. A person is never identified by their voice: no speaker embeddings, no biometrics. Sending results anywhere is off unless you list the address in `TONEFOLD_PUSH_ALLOW`.
@@ -164,6 +172,7 @@ Clean two-channel calls are where it is strong. Messy overlapping audio is where
 | `crates/tonefold-dsp`, `-fft`, `-decode` | loudness, spectra, decoding |
 | `crates/tonefold-server` | the CLI, MCP server and HTTP API |
 | `crates/tonefold-py`, `-node`, `-wasm` | Python, Node and browser bindings |
+| `crates/tonefold-eval` | accuracy gates and speed checks |
 | `packs`, `specs` | thresholds and ready-made checks |
 
 ```bash

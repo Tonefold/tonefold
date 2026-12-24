@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-default-members = ["crates/tonefold-fft", "crates/tonefold-decode", "crates/tonefold-dsp", "crates/tonefold-harmony", "crates/tonefold-groove", "crates/tonefold-structure", "crates/tonefold-beat", "crates/tonefold-core", "crates/tonefold-calls", "crates/tonefold-pack", "crates/tonefold-speech", "crates/tonefold-wasm", "crates/tonefold-music", "crates/tonefold-server"]
+default-members = ["crates/tonefold-fft", "crates/tonefold-decode", "crates/tonefold-dsp", "crates/tonefold-harmony", "crates/tonefold-groove", "crates/tonefold-structure", "crates/tonefold-beat", "crates/tonefold-core", "crates/tonefold-calls", "crates/tonefold-pack", "crates/tonefold-speech", "crates/tonefold-wasm", "crates/tonefold-music", "crates/tonefold-server", "crates/tonefold-eval"]
 
 [workspace.package]
 edition = "2021"

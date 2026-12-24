@@ -1,0 +1,17 @@
+[package]
+name = "tonefold-eval"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+tonefold-decode = { path = "../tonefold-decode" }
+tonefold-dsp = { path = "../tonefold-dsp" }
+tonefold-fft = { path = "../tonefold-fft" }
+rustfft = "6.4"
+tonefold-music = { path = "../tonefold-music" }
+tonefold-beat = { path = "../tonefold-beat" }
+tonefold-groove = { path = "../tonefold-groove" }
+tonefold-speech = { path = "../tonefold-speech" }
+tonefold-core = { path = "../tonefold-core" }

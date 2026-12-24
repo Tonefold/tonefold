@@ -1,0 +1,27 @@
+name: Tonefold assert
+description: Check a call recording against acoustic thresholds (latency, dead air, interruptions, clipping, dropouts, echo, agent-voice drift). Fails the job when a check fails.
+inputs:
+  call:
+    description: Path to a two-channel call recording (caller left, agent right).
+    required: true
+  spec:
+    description: Path to a checks spec JSON, or "default" for the built-in thresholds.
+    default: default
+  reference:
+    description: Optional path to a reference render of the same agent, for the drift checks.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Build
+      shell: bash
+      run: cargo build --release -p tonefold-server --manifest-path "$GITHUB_ACTION_PATH/../../../Cargo.toml"
+    - name: Assert
+      shell: bash
+      env:
+        CALL: ${{ inputs.call }}
+        SPEC: ${{ inputs.spec }}
+        REFERENCE: ${{ inputs.reference }}
+      run: |
+        "$GITHUB_ACTION_PATH/../../../target/release/tonefold" assert "$CALL" "$SPEC" ${REFERENCE:+"$REFERENCE"}

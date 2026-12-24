@@ -3,18 +3,39 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release
-      - run: cargo test --release
       - run: cargo test -p tonefold-wasm
       - run: cargo build --release --target wasm32-unknown-unknown -p tonefold-wasm
+  speech-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p tonefold-eval
+      - run: ./target/release/tonefold-eval speech-synth --strict
+  assert-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/tonefold-assert
+        with:
+          call: fixtures/demo/late-yes.mp3

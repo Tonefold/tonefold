@@ -1695,6 +1695,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tonefold-eval"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
+ "tonefold-beat",
+ "tonefold-core",
+ "tonefold-decode",
+ "tonefold-dsp",
+ "tonefold-fft",
+ "tonefold-groove",
+ "tonefold-music",
+ "tonefold-speech",
+]
+
+[[package]]
 name = "tonefold-fft"
 version = "0.1.0"
 dependencies = [
