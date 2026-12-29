@@ -14,7 +14,7 @@ use tonefold_core::{
 };
 use tonefold_speech::{
     export,
-    moments::{self, Moment, Verdict},
+    moments::{self, Moment},
     render::{self, Lines},
     stream::analyze_planes_with,
     turnout::Baseline,
@@ -345,39 +345,9 @@ pub fn render_json(h: &Heard, pack: &tonefold_pack::Pack) -> Json {
     j
 }
 
-fn clock(s: f64) -> String {
-    let t = s.max(0.0) as u64;
-    format!("{}:{:02}", t / 60, t % 60)
-}
-
+/// The default output of `hear`, MCP and Python.
 pub fn render_moments(h: &Heard) -> String {
-    let open: Vec<&Moment> = h.moments.iter().filter(|m| m.verdict != Verdict::Pass).collect();
-    let mut head = vec![format!("call {}", clock(h.a.duration_s))];
-    if let Some(why) = h.a.unsupported {
-        head.push(format!("turn-taking not supported: {why}"));
-    } else {
-        if h.a.reversed {
-            head.push("channels look reversed (if channel 0 is the agent, use --roles agent,caller)".into());
-        }
-        head.push(match open.len() {
-            0 => "nothing to check".into(),
-            1 => "1 moment to check".into(),
-            n => format!("{n} moments to check"),
-        });
-    }
-    let mut s = head.join(" | ");
-    for m in open {
-        let n = |k: &str| m.evidence.get(k).and_then(Json::as_f64).unwrap_or(0.0);
-        let usual = if m.evidence.get("baseline").and_then(Json::as_str) == Some("default") { "not known yet".into() } else { format!("{:.1}s", n("usual_gap_s")) };
-        let verdict = m.verdict.word().replace('_', " ").to_uppercase();
-        s += &format!("\n{}  {}  caller took {:.1}s to answer   {verdict}", clock(m.start), m.kind, n("gap_s"));
-        if m.verdict == Verdict::Fail {
-            s += &format!("\n      why: {}", m.reason);
-        }
-        s += "\n      check: if they agreed, did the agent confirm before going on?";
-        s += &format!("\n      confidence: {} | caller's usual gap: {usual}", m.confidence);
-    }
-    s
+    moments::render(&h.a, &h.moments, &summary_of(h))
 }
 
 fn prune(j: Json) -> Option<Json> {

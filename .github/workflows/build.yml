@@ -1,7 +1,6 @@
 name: build
 on:
   push:
-    branches: [main]
   pull_request:
     branches: [main]
 permissions:
@@ -24,6 +23,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p tonefold-wasm
       - run: cargo build --release --target wasm32-unknown-unknown -p tonefold-wasm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node .github/check-wasm-version.mjs
   speech-gates:
     runs-on: ubuntu-latest
     steps:

@@ -46,6 +46,12 @@ export class Tonefold {
       free: () => x.tf_music_free(),
     };
   }
+  version() {
+    const c = this.call();
+    const s = this.#read(c.h, this.x.tf_version(c.h));
+    c.free();
+    return s;
+  }
   guardrail() {
     const c = this.call();
     const n = this.x.tf_guardrail(c.h);
@@ -95,6 +101,10 @@ class Call {
   }
   summary() {
     return JSON.parse(this.tf._read(this.h, this.tf.x.tf_summary(this.h)));
+  }
+  /** `{ moments, text }`: what `tonefold hear` finds and prints. Call after `finish()`. */
+  moments() {
+    return JSON.parse(this.tf._read(this.h, this.tf.x.tf_moments(this.h)));
   }
   signals(obj) {
     const b = this.tf.enc.encode(JSON.stringify(obj));

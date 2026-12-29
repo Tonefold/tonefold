@@ -1,6 +1,8 @@
 
 use crate::{
+    convo::OverlapClass,
     stream::{analyze_planes, Stream},
+    summary::Summary,
     types::{CallAnalysis, Config},
 };
 use tonefold_core::{compliance::Role, json::Json, reading::round, signals::ExternalSignals};
@@ -122,6 +124,159 @@ pub fn judge_reply(c: &DelayedReply, agent_next: Option<&str>) -> (Verdict, Stri
     }
 }
 
+/// A measured number against its limit.
+pub fn judge_limit(what: &str, value: f64, limit: f64) -> (Verdict, String) {
+    if value > limit {
+        (Verdict::Fail, format!("{what} {value:.1}s; the limit is {limit:.1}s"))
+    } else {
+        (Verdict::Pass, format!("{what} {value:.1}s, within {limit:.1}s"))
+    }
+}
+
+/// How long the agent took to answer the caller, when turn `i` is such an answer.
+pub fn agent_gap(a: &CallAnalysis, i: usize) -> Option<f64> {
+    let t = a.turns.get(i)?;
+    let asked = a.turns.get(t.after?)?;
+    (t.role != Role::Caller && asked.role == Role::Caller).then_some(t.latency.as_ref()?.gap_s)
+}
+
+/// How long nobody spoke after turn `k`.
+pub fn silence_after(a: &CallAnalysis, k: usize) -> Option<f64> {
+    let end = a.turns.get(k)?.t1;
+    let next = a.turns.iter().map(|t| t.t0).filter(|t0| *t0 >= end).fold(a.duration_s, f64::min);
+    Some((next - end).max(0.0))
+}
+
+/// How long turn `i` spoke at the same time as the turn it started over; 0 when it did not.
+pub fn overlap_of(a: &CallAnalysis, i: usize) -> f64 {
+    a.overlaps.iter().filter(|o| o.class == OverlapClass::Interruption && o.by_turn == Some(i)).map(|o| o.t1 - o.t0).fold(0.0, f64::max)
+}
+
+fn measured(kind: &'static str, start: f64, end: f64, speaker: &'static str, verdict: (Verdict, String), severity: &'static str, confidence: &'static str, expectation: &'static str, evidence: Vec<(&'static str, Json)>) -> Moment {
+    Moment {
+        id: format!("{kind}-{}", (start * 10.0).round() as i64),
+        kind,
+        start,
+        end,
+        speaker,
+        evidence: Json::Obj(evidence.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+        confidence,
+        known_at: end,
+        expectation,
+        verdict: verdict.0,
+        reason: verdict.1,
+        severity,
+    }
+}
+
+fn slow_agent_replies<'a>(a: &'a CallAnalysis, max: f64) -> impl Iterator<Item = Moment> + 'a {
+    (0..a.turns.len()).filter_map(move |i| {
+        let gap = agent_gap(a, i).filter(|g| *g > max)?;
+        let t = &a.turns[i];
+        let severity = if gap >= 2.0 * max { "high" } else { "medium" };
+        let ev = vec![("gap_s", num(gap)), ("max_gap_s", num(max))];
+        Some(measured("slow_agent_reply", t.t0 - gap, t.t0, t.role.name(), judge_limit("the agent took", gap, max), severity, "high", "the agent answers within max_gap_s", ev))
+    })
+}
+
+/// Silences nobody took up: the same side went on, or the call ended. A silence the other side ended is a reply.
+fn dead_airs<'a>(a: &'a CallAnalysis, max: f64) -> impl Iterator<Item = Moment> + 'a {
+    a.dead_air.iter().filter_map(move |d| {
+        let len = d.t1 - d.t0;
+        let before = a.turns.iter().filter(|t| t.t1 <= d.t0 + 0.3).max_by(|x, y| x.t1.total_cmp(&y.t1));
+        let after = a.turns.iter().find(|t| (t.t0 - d.t1).abs() < 0.3);
+        let taken = before.zip(after).is_some_and(|(b, n)| b.ch != n.ch);
+        if taken || len < max {
+            return None;
+        }
+        let severity = if len >= 2.0 * max { "high" } else { "medium" };
+        let ev = vec![("silence_s", num(len)), ("max_s", num(max))];
+        let verdict = (Verdict::Fail, format!("nobody spoke for {len:.1}s; the limit is {max:.1}s"));
+        Some(measured("dead_air", d.t0, d.t1, "nobody", verdict, severity, "high", "no silence reaches max_s", ev))
+    })
+}
+
+fn talk_overs<'a>(a: &'a CallAnalysis, max: f64) -> impl Iterator<Item = Moment> + 'a {
+    a.overlaps.iter().filter(|o| o.class == OverlapClass::Interruption).map(move |o| {
+        let len = o.t1 - o.t0;
+        let over = if o.overlapper_role == Role::Caller { o.holder_role } else { Role::Caller };
+        let ev = vec![("overlap_s", num(len)), ("max_overlap_s", num(max)), ("over", Json::str(over.name())), ("experimental", Json::Bool(true))];
+        measured("talk_over", o.t0, o.t1, o.overlapper_role.name(), judge_limit("both spoke for", len, max), "low", o.confidence.word(), "one side stops within max_overlap_s", ev)
+    })
+}
+
+/// Fail, then not judged, then pass; within each, the more severe first.
+fn order(m: &Moment) -> (u8, u8, i64) {
+    let verdict = match m.verdict {
+        Verdict::Fail => 0,
+        Verdict::NotJudged => 1,
+        Verdict::Pass => 2,
+    };
+    let severity = match m.severity {
+        "high" => 0,
+        "medium" => 1,
+        _ => 2,
+    };
+    (verdict, severity, (m.start * 100.0) as i64)
+}
+
+fn clock(s: f64) -> String {
+    let t = s.max(0.0) as u64;
+    format!("{}:{:02}", t / 60, t % 60)
+}
+
+/// The default output: one summary line, then the moments to check. "nothing to check" only when there is no open
+/// moment and the call summary (what `batch` sorts by) has no reason to look either.
+pub fn render(a: &CallAnalysis, moments: &[Moment], summary: &Summary) -> String {
+    let open: Vec<&Moment> = moments.iter().filter(|m| m.verdict != Verdict::Pass).collect();
+    let mut head = vec![format!("call {}", clock(a.duration_s))];
+    if let Some(why) = a.unsupported {
+        head.push(format!("turn-taking not supported: {why}"));
+    }
+    if a.reversed {
+        head.push("channels look reversed (if channel 0 is the agent, use --roles agent,caller)".into());
+    }
+    match open.len() {
+        0 if a.unsupported.is_some() => {}
+        0 if summary.reasons.is_empty() => head.push("nothing to check".into()),
+        0 => head.push("no moments, but the call is worth a look".into()),
+        1 => head.push("1 moment to check".into()),
+        n => head.push(format!("{n} moments to check")),
+    }
+    let mut s = head.join(" | ");
+    if open.is_empty() {
+        for r in &summary.reasons {
+            s += &format!("\nwhy: {}", r.text);
+        }
+    }
+    for m in open {
+        let n = |k: &str| m.evidence.get(k).and_then(Json::as_f64).unwrap_or(0.0);
+        let mut name = m.kind.to_string();
+        let (what, check) = match m.kind {
+            "slow_agent_reply" => (format!("agent took {:.1}s to answer", n("gap_s")), "what made the agent slow here?"),
+            "dead_air" => (format!("nobody spoke for {:.1}s", n("silence_s")), "who should have spoken?"),
+            "talk_over" => {
+                name += " (experimental)";
+                let over = m.evidence.get("over").and_then(Json::as_str).unwrap_or("other side");
+                (format!("{} started over the {over}, both spoke for {:.1}s", m.speaker, n("overlap_s")), "did one side stop, and was what was said over them answered?")
+            }
+            _ => (format!("caller took {:.1}s to answer", n("gap_s")), "if they agreed, did the agent confirm before going on?"),
+        };
+        let verdict = m.verdict.word().replace('_', " ").to_uppercase();
+        s += &format!("\n{}  {name}  {what}   {verdict}", clock(m.start));
+        if m.verdict == Verdict::Fail {
+            s += &format!("\n      why: {}", m.reason);
+        }
+        s += &format!("\n      check: {check}");
+        s += &format!("\n      confidence: {}", m.confidence);
+        if m.kind == "delayed_reply" {
+            let usual = if m.evidence.get("baseline").and_then(Json::as_str) == Some("default") { "not known yet".into() } else { format!("{:.1}s", n("usual_gap_s")) };
+            s += &format!(" | caller's usual gap: {usual}");
+        }
+    }
+    s
+}
+
 pub fn turns_of(a: &CallAnalysis) -> Vec<Turn> {
     a.turns.iter().map(|t| Turn { ch: t.ch, role: t.role, t0: t.t0, t1: t.t1, gap_s: t.gap_s, after: t.after }).collect()
 }
@@ -184,7 +339,10 @@ pub fn find(a: &CallAnalysis, planes: &[Vec<f32>], cfg: Config, exp: &Expectatio
     if !out.is_empty() {
         known_at(&mut out, planes, cfg, c);
     }
-    out.sort_by(|x, y| (x.verdict != Verdict::Fail, x.verdict == Verdict::Pass, x.start).partial_cmp(&(y.verdict != Verdict::Fail, y.verdict == Verdict::Pass, y.start)).unwrap_or(std::cmp::Ordering::Equal));
+    out.extend(slow_agent_replies(a, exp.slow_agent_reply.max_gap_s));
+    out.extend(dead_airs(a, exp.dead_air.max_s));
+    out.extend(talk_overs(a, exp.talk_over.max_overlap_s));
+    out.sort_by_key(order);
     out
 }
 

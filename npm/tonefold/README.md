@@ -42,6 +42,10 @@ The context block is real output for a real 19-second recording, produced in 74 
 
 Now the model can reason about what the transcript hid: the caller said yes, but only after 4.4 seconds of silence.
 
+## What to check
+
+Four moments are found: `delayed_reply`, `slow_agent_reply`, `dead_air` and `talk_over` (experimental). The last three are judged by numbers in the saved `case.json`. `delayed_reply` needs a phrase in `agent_reply_contains` and a transcript (`--transcript`): see the [quickstart](https://tonefold.dev/docs/quickstart).
+
 ## Three ways to give it to your model
 
 ### 1. Let your coding agent ask for it (MCP)

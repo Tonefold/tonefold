@@ -63,6 +63,10 @@ tonefold.speech_glossary()                         # what every field means
 
 What goes into the context: pauses at 10 ms resolution judged against *that caller's own usual*, interruptions told apart from backchannels, agent latency, dead air, pace, pitch range, line quality (bandwidth, noise, clipping, dropouts), transcript trust per turn, reachability (human, voicemail, IVR, hold music), agent voice drift, and one summary line per call.
 
+## What to check
+
+Four moments are found: `delayed_reply`, `slow_agent_reply`, `dead_air` and `talk_over` (experimental). The last three are judged by numbers in the saved `case.json`. `delayed_reply` needs a phrase in `agent_reply_contains` and a transcript (`--transcript`): see the [quickstart](https://tonefold.dev/docs/quickstart).
+
 ## Music
 
 The context for a track comes in three sizes, so you choose how much to spend (measured on a 150 s song): `brief` about 450 tokens, `standard` about 1,200, `full` about 2,700.

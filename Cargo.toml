@@ -5,7 +5,7 @@ default-members = ["crates/tonefold-fft", "crates/tonefold-decode", "crates/tone
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.2.2"
 publish = false
 license = "Apache-2.0"
 

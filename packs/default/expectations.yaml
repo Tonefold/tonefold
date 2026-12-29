@@ -1,3 +1,9 @@
+slow_agent_reply:
+  max_gap_s: 2.0
+dead_air:
+  max_s: 5.0
+talk_over:
+  max_overlap_s: 1.0
 delayed_reply:
   min_gap_s: 0.7
   above_usual_s: 0.5

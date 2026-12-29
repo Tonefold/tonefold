@@ -63,6 +63,45 @@ pub struct Meta {
 #[serde(default, deny_unknown_fields)]
 pub struct Expectations {
     pub delayed_reply: DelayedReply,
+    pub slow_agent_reply: SlowAgentReply,
+    pub dead_air: DeadAirLimit,
+    pub talk_over: TalkOverLimit,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SlowAgentReply {
+    pub max_gap_s: f64,
+}
+
+impl Default for SlowAgentReply {
+    fn default() -> Self {
+        Self { max_gap_s: 2.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeadAirLimit {
+    pub max_s: f64,
+}
+
+impl Default for DeadAirLimit {
+    fn default() -> Self {
+        Self { max_s: 5.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TalkOverLimit {
+    pub max_overlap_s: f64,
+}
+
+impl Default for TalkOverLimit {
+    fn default() -> Self {
+        Self { max_overlap_s: 1.0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
