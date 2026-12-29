@@ -69,6 +69,9 @@ tonefold assert call.wav default                     # latency, dead air, interr
 tonefold batch ./calls                               # worst calls first
 ```
 
+Four moments are found: `delayed_reply`, `slow_agent_reply`, `dead_air` and `talk_over` (experimental). The last three are judged by numbers in the saved `case.json`. `delayed_reply` needs a phrase in `agent_reply_contains` and a transcript (`--transcript`): see the [quickstart](https://tonefold.dev/docs/quickstart).
+
+
 ## Connect your coding tool
 
 Add Tonefold once, then ask in plain English: *"Listen to every recording in ./calls and tell me which three to open first."*

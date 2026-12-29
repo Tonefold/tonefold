@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-beat"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "libm",
  "tonefold-dsp",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-calls"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "schemars",
  "serde",
@@ -1672,21 +1672,21 @@ dependencies = [
 
 [[package]]
 name = "tonefold-core"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "tonefold-decode"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "symphonia",
 ]
 
 [[package]]
 name = "tonefold-dsp"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "ebur128",
  "libm",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-eval"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "rustfft",
  "tonefold-beat",
@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-fft"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "libm",
  "rustfft",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-groove"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "libm",
  "tonefold-decode",
@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-harmony"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "libm",
  "tonefold-decode",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-music"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "libm",
  "serde_json",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-node"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "napi",
  "napi-build",
@@ -1768,7 +1768,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-pack"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-py"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "pyo3",
  "tonefold-calls",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-server"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "axum",
  "rmcp",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-speech"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "libm",
  "tonefold-core",
@@ -1823,7 +1823,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-structure"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "libm",
  "tonefold-decode",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "tonefold-wasm"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "tonefold-core",
  "tonefold-music",

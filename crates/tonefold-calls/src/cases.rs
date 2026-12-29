@@ -2,7 +2,7 @@
 use crate::hear::{HearArgs, Heard, Hearing};
 use std::path::{Path, PathBuf};
 use tonefold_core::json::Json;
-use tonefold_pack::model::DelayedReply;
+use tonefold_pack::model::{DeadAirLimit, DelayedReply, SlowAgentReply, TalkOverLimit};
 use tonefold_speech::moments::{self, Turn, Verdict};
 
 const MARGIN_S: f64 = 0.5;
@@ -12,7 +12,7 @@ const SAME_WORDS: f64 = 0.6;
 struct Case {
     schema: String,
     moment: serde_json::Value,
-    expectation: DelayedReply,
+    expectation: serde_json::Value,
     anchor: Anchor,
 }
 
@@ -60,20 +60,37 @@ pub fn save(hearing: &Hearing, args: &HearArgs, out: &Path, only: Option<&str>) 
         return Ok(vec![]);
     }
     let d = tonefold_decode::decode_file(Path::new(&args.track)).map_err(|e| format!("cannot decode: {e}"))?;
-    let expectation = crate::hear::resolve_pack(args.pack.as_deref(), args.pack_overlay.as_deref())?.expectations.delayed_reply;
+    let expectation = crate::hear::resolve_pack(args.pack.as_deref(), args.pack_overlay.as_deref())?.expectations;
     let turns = moments::turns_of(&h.a);
     let mut saved = vec![];
     for m in chosen {
-        let i = anchor_of(&turns, m.end).ok_or("the moment has no turn")?;
-        let asked = turns[i].after.map(|j| turns[j]);
+        // the turn the moment is about, and the turn before it that finds it again
+        let i = match m.kind {
+            "talk_over" => h.a.overlaps.iter().find(|o| (o.t0 - m.start).abs() < 0.05).and_then(|o| o.by_turn),
+            "dead_air" => (0..turns.len()).rfind(|&k| turns[k].t1 <= m.start + 0.3),
+            _ => anchor_of(&turns, m.end),
+        }
+        .ok_or_else(|| format!("{}: the moment has no turn", m.id))?;
+        let asked = if m.kind == "dead_air" { Some(turns[i]) } else { turns[i].after.map(|j| turns[j]) };
         let from = asked.map_or(m.start, |t| t.t0) - MARGIN_S;
-        let to = moments::next_agent(&turns, i).map_or(turns[i].t1, |t| t.t1) + MARGIN_S;
+        let last = match m.kind {
+            "delayed_reply" => moments::next_agent(&turns, i).copied(),
+            "dead_air" => turns.get(i + 1).copied(),
+            _ => None,
+        };
+        let to = last.map_or(m.end.max(turns[i].t1), |t| t.t1) + MARGIN_S;
         let sample = |s: f64| (s.max(0.0) * d.rate as f64) as usize;
         let clip: Vec<&[f32]> = d.planes.iter().map(|p| &p[sample(from).min(p.len())..sample(to).min(p.len())]).collect();
         let case = Case {
             schema: "tonefold.case/1".into(),
             moment: serde_json::from_str(&m.to_json().to_string()).map_err(|e| e.to_string())?,
-            expectation: expectation.clone(),
+            expectation: match m.kind {
+                "slow_agent_reply" => serde_json::to_value(&expectation.slow_agent_reply),
+                "dead_air" => serde_json::to_value(&expectation.dead_air),
+                "talk_over" => serde_json::to_value(&expectation.talk_over),
+                _ => serde_json::to_value(&expectation.delayed_reply),
+            }
+            .map_err(|e| e.to_string())?,
             anchor: Anchor { agent_text: asked.and_then(|t| moments::said(&h.signals, t.ch, t.t0, t.t1)), speakers: turns[..=i].iter().map(|t| t.role.name().to_string()).collect() },
         };
         let dir = out.join(format!("{}-{}", &h.id[..8.min(h.id.len())], m.id));
@@ -104,7 +121,7 @@ impl Outcome {
     pub fn line(&self) -> String {
         let v = self.verdict.map_or("NO MATCH".to_string(), |v| v.word().replace('_', " ").to_uppercase());
         match (self.at_s, self.gap_s) {
-            (Some(at), Some(g)) => format!("{v}  reply at {at:.1}s after {g:.1}s: {}", self.reason),
+            (Some(at), Some(_)) => format!("{v}  turn at {at:.1}s: {}", self.reason),
             _ => format!("{v}  {}", self.reason),
         }
     }
@@ -125,7 +142,9 @@ fn alike(a: &str, b: &str) -> f64 {
     }
 }
 
-fn find(h: &Heard, anchor: &Anchor) -> Result<usize, String> {
+/// The turn in the new call that stands where the saved one stood: `asked` is the turn whose words mark the place,
+/// `fits` whether a turn can be the one the moment is about.
+fn find(h: &Heard, anchor: &Anchor, asked: impl Fn(&[Turn], usize) -> Option<usize>, fits: impl Fn(&[Turn], usize) -> bool) -> Result<usize, String> {
     if let Some(why) = h.a.unsupported {
         return Err(format!("turn-taking cannot be measured: {why}"));
     }
@@ -134,38 +153,70 @@ fn find(h: &Heard, anchor: &Anchor) -> Result<usize, String> {
     if let (Some(want), true) = (&anchor.agent_text, has_words) {
         let want_at = anchor.speakers.len().saturating_sub(1);
         return (0..turns.len())
-            .filter(|&i| moments::reply_gap(&turns, i).is_some())
+            .filter(|&i| fits(&turns, i))
             .filter_map(|i| {
-                let asked = turns[turns[i].after?];
+                let asked = turns[asked(&turns, i)?];
                 let score = alike(want, &moments::said(&h.signals, asked.ch, asked.t0, asked.t1)?);
                 (score >= SAME_WORDS).then_some((i, score))
             })
+            // the best wording; between equals, the one nearest its old place in the call
             .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.abs_diff(want_at).cmp(&a.0.abs_diff(want_at))))
             .map(|x| x.0)
-            .ok_or_else(|| format!("the agent never said anything like \"{want}\" before a caller reply"));
+            .ok_or_else(|| format!("nothing like \"{want}\" was said at a matching place"));
     }
     let n = anchor.speakers.len();
     let same = turns.len() >= n && turns[..n].iter().zip(&anchor.speakers).all(|(t, s)| t.role.name() == s);
-    if same && n > 0 && moments::reply_gap(&turns, n - 1).is_some() {
+    if same && n > 0 && fits(&turns, n - 1) {
         Ok(n - 1)
     } else {
-        Err("the order of speakers differs before the reply; give --transcript (and save with one) to match by words".into())
+        Err("the order of speakers differs up to this point; give --transcript (and save with one) to match by words".into())
     }
 }
 
+/// Judge the saved expectation on a new recording. Only `delayed_reply` needs words; the rest compare a number.
 pub fn test(hearing: &Hearing, case: &Path, against: &HearArgs) -> Result<Outcome, String> {
     let file = if case.is_dir() { case.join("case.json") } else { case.to_path_buf() };
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let case: Case = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     let (h, _) = hearing.hear(against)?;
-    let i = match find(&h, &case.anchor) {
+    let kind = case.moment["type"].as_str().unwrap_or("delayed_reply").to_string();
+    let asked = |turns: &[Turn], i: usize| if kind == "dead_air" { Some(i) } else { turns[i].after };
+    let fits = |turns: &[Turn], i: usize| match kind.as_str() {
+        "delayed_reply" => moments::reply_gap(turns, i).is_some(),
+        "slow_agent_reply" => moments::agent_gap(&h.a, i).is_some(),
+        _ => true,
+    };
+    let i = match find(&h, &case.anchor, asked, fits) {
         Ok(i) => i,
         Err(reason) => return Ok(Outcome { verdict: None, reason, gap_s: None, at_s: None }),
     };
     let turns = moments::turns_of(&h.a);
-    let next = moments::next_agent(&turns, i).and_then(|t| moments::said(&h.signals, t.ch, t.t0, t.t1));
-    let (verdict, reason) = moments::judge_reply(&case.expectation, next.as_deref());
-    Ok(Outcome { verdict: Some(verdict), reason, gap_s: moments::reply_gap(&turns, i), at_s: Some(turns[i].t0) })
+    let bad = |e: serde_json::Error| format!("{}: expectation: {e}", file.display());
+    let e = case.expectation;
+    let (gap_s, (verdict, reason)) = match kind.as_str() {
+        "slow_agent_reply" => {
+            let gap = moments::agent_gap(&h.a, i).ok_or("no gap")?;
+            (Some(gap), moments::judge_limit("the agent took", gap, serde_json::from_value::<SlowAgentReply>(e).map_err(bad)?.max_gap_s))
+        }
+        "dead_air" => {
+            let gap = moments::silence_after(&h.a, i).ok_or("no silence")?;
+            (Some(gap), moments::judge_limit("nobody spoke for", gap, serde_json::from_value::<DeadAirLimit>(e).map_err(bad)?.max_s))
+        }
+        "talk_over" => {
+            let len = moments::overlap_of(&h.a, i);
+            (Some(len), moments::judge_limit("both spoke for", len, serde_json::from_value::<TalkOverLimit>(e).map_err(bad)?.max_overlap_s))
+        }
+        _ => {
+            let c: DelayedReply = serde_json::from_value(e).map_err(bad)?;
+            let next = moments::next_agent(&turns, i).and_then(|t| moments::said(&h.signals, t.ch, t.t0, t.t1));
+            let (v, mut why) = moments::judge_reply(&c, next.as_deref());
+            if h.signals.words.is_empty() && !c.agent_reply_contains.is_empty() {
+                why += "; pass --transcript";
+            }
+            (moments::reply_gap(&turns, i), (v, why))
+        }
+    };
+    Ok(Outcome { verdict: Some(verdict), reason, gap_s, at_s: Some(turns[i].t0) })
 }
 
 #[cfg(test)]

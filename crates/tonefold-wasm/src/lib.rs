@@ -2,7 +2,7 @@
 use std::{cell::RefCell, collections::HashMap};
 use tonefold_core::{adapters, compliance::Role, json::Json};
 use tonefold_speech::{
-    export,
+    export, moments,
     render::{self, Lines},
     ChannelSpec, Config, Event, Stream,
 };
@@ -10,6 +10,8 @@ use tonefold_speech::{
 struct Handle {
     stream: Stream,
     out: Vec<u8>,
+    /// The audio pushed so far: `moments::find` replays it.
+    planes: Vec<Vec<f32>>,
 }
 
 thread_local! {
@@ -53,7 +55,7 @@ pub extern "C" fn tf_new(caller_rate: u32, agent_rate: u32, human_agent: u32) ->
         *n += 1;
         *n - 1
     });
-    HANDLES.with(|m| m.borrow_mut().insert(h, Handle { stream: Stream::new(cfg), out: Vec::new() }));
+    HANDLES.with(|m| m.borrow_mut().insert(h, Handle { stream: Stream::new(cfg), out: Vec::new(), planes: vec![Vec::new(); 2] }));
     h
 }
 
@@ -69,6 +71,7 @@ pub unsafe extern "C" fn tf_push_f32(h: u32, channel: u32, ptr: *const f32, n: u
         if channel as usize >= hd.stream.config().channels.len() {
             return 0;
         }
+        hd.planes[channel as usize].extend_from_slice(x);
         let ev = hd.stream.push(channel as usize, x);
         let s = lines(&ev);
         put(hd, s)
@@ -141,6 +144,27 @@ pub extern "C" fn tf_out_ptr(h: u32) -> *const u8 {
 #[no_mangle]
 pub extern "C" fn tf_guardrail(h: u32) -> u32 {
     with(h, |hd| put(hd, tonefold_core::guardrail::SYSTEM_PROMPT.to_string())).unwrap_or(0)
+}
+
+/// The moments of the call and the text `tonefold hear` prints for them, as `{"moments": [...], "text": "..."}`.
+/// Call after `tf_finish`. Host signals given to `tf_signals` are not used here.
+#[no_mangle]
+pub extern "C" fn tf_moments(h: u32) -> u32 {
+    with(h, |hd| {
+        let exp = &tonefold_speech::default_pack::get().expectations;
+        let a = hd.stream.analysis();
+        let found = moments::find(&a, &hd.planes, hd.stream.config().clone(), exp);
+        let text = moments::render(&a, &found, &tonefold_speech::summary::summarize(&a, 0.0));
+        let j = Json::obj([("moments", Json::Arr(found.iter().map(moments::Moment::to_json).collect())), ("text", Json::str(text))]);
+        put(hd, j.to_string())
+    })
+    .unwrap_or(0)
+}
+
+/// The engine version, written to the handle's output (use any live handle).
+#[no_mangle]
+pub extern "C" fn tf_version(h: u32) -> u32 {
+    with(h, |hd| put(hd, env!("CARGO_PKG_VERSION").to_string())).unwrap_or(0)
 }
 
 #[cfg(test)]

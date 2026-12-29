@@ -476,11 +476,44 @@ mod rest {
     }
 }
 
+const HELP: &str = "tonefold: hears what happened on a voice agent's call
+
+usage: tonefold <command>   (no command: MCP server on stdio)
+  hear <call> [--verbose|--json] [--transcript t.json]   one call: the moments to check
+  batch <dir>                                            a folder of calls, worst first
+  save <call> [--moment <id>]                            keep a moment as a test case
+  test <case dir>... --against <call> [--transcript t.json]
+  assert <call> default|<spec.json> [reference]          exit 1 if a limit is broken
+  card <track>                                           describe a music track
+  conform | conform-batch                                check TTS output against its script
+  pull-pack <name> [dest]
+  http [addr]                                            REST server
+  mcp                                                    MCP server on stdio
+  --version, --help";
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
+    let cmd = args.next();
+    match cmd.as_deref() {
+        Some("--version" | "-V" | "version") => {
+            println!("tonefold {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h" | "help") => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Some("http" | "card" | "assert" | "batch" | "pull-pack" | "conform" | "conform-batch" | "hear" | "save" | "test" | "mcp") => {}
+        // bare `tonefold` is how MCP clients start it
+        None => {}
+        Some(other) => {
+            eprintln!("unknown command '{other}'\n\n{HELP}");
+            std::process::exit(1);
+        }
+    }
     let api = Arc::new(Api::new());
-    match args.next().as_deref() {
+    match cmd.as_deref() {
         Some("http") => rest::serve(api, &args.next().unwrap_or_else(|| "127.0.0.1:8090".into())).await?,
         Some("card") => {
             let p = AnalyzeArgs { track: args.next().ok_or("usage: card <file>")?, tier: args.next(), audience: args.next(), format: None, key_notation: None, max_events: None };
@@ -593,23 +626,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             for dir in saved {
                 println!("saved {}", dir.display());
+                if dir.to_string_lossy().contains("delayed_reply") {
+                    println!("  to judge it: put a phrase the agent should say in \"agent_reply_contains\" in case.json, then test with --transcript");
+                }
             }
         }
         Some("test") => {
-            const USAGE: &str = "usage: test <case dir> --against <recording> [--transcript t.json] [--roles caller,agent] [--json]";
-            let case = args.next().ok_or(USAGE)?;
+            const USAGE: &str = "usage: test <case dir>... --against <recording> [--transcript t.json] [--roles caller,agent] [--json]";
             let rest: Vec<String> = args.collect();
-            let run = flag(&rest, "--against").ok_or(USAGE.to_string()).and_then(|track| cases::test(&api.hearing, Path::new(&case), &call_args(track, &rest)?));
-            match run {
-                Ok(r) => {
-                    println!("{}", if rest.iter().any(|a| a == "--json") { r.to_json().to_string() } else { r.line() });
-                    std::process::exit(r.exit_code());
-                }
-                Err(e) => {
-                    eprintln!("not run: {e}");
-                    std::process::exit(2);
+            let cases: Vec<&String> = rest.iter().take_while(|a| !a.starts_with("--")).collect();
+            let against = flag(&rest, "--against").filter(|_| !cases.is_empty()).ok_or(USAGE)?;
+            let call = call_args(against, &rest)?;
+            // a fail outranks a not-judged, which outranks a pass
+            let mut worst = 0;
+            let many = cases.len() > 1;
+            for case in cases {
+                let code = match cases::test(&api.hearing, Path::new(case), &call) {
+                    Ok(r) => {
+                        let name = if many { format!("{}: ", Path::new(case).file_name().map_or(case.as_str().into(), |n| n.to_string_lossy())) } else { String::new() };
+                        println!("{}", if rest.iter().any(|a| a == "--json") { r.to_json().to_string() } else { name + &r.line() });
+                        r.exit_code()
+                    }
+                    // a test that could not run is not a pass, and not a fail of the agent
+                    Err(e) => {
+                        eprintln!("not run: {e}");
+                        2
+                    }
+                };
+                if code == 1 || worst == 0 {
+                    worst = code;
                 }
             }
+            std::process::exit(worst);
         }
         _ => {
             let s = Mcp::new(api).serve(stdio()).await?;
